@@ -1,5 +1,12 @@
 # Dependencies
 node_modules/
+.vite/
+dist/
+.env
+
+frontend/.vite/
+frontend/node_modules/
+frontend/dist/
 
 # Environment variables
 .env
