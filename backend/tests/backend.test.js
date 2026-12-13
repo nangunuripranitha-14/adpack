@@ -605,3 +605,287 @@ test('18. loadLocalEnv loads missing keys from .env without overriding existing 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('19. Zero-greedy percentageImprovement=null and 57-case exhaustive optimality cross-check', () => {
+  const zeroGreedyCases = [
+    { name: 'empty', budget: 100, campaigns: [] },
+    { name: 'zero-budget', budget: 0, campaigns: [{ id: 'X', cost: 1, revenue: 10 }] },
+    { name: 'none-fit', budget: 4, campaigns: [{ id: 'X', cost: 5, revenue: 10 }, { id: 'Y', cost: 6, revenue: 20 }] },
+    { name: 'zero-revenue', budget: 5, campaigns: [{ id: 'Z1', cost: 2, revenue: 0 }, { id: 'Z2', cost: 3, revenue: 0 }] },
+  ];
+
+  for (const tc of zeroGreedyCases) {
+    const out = runAllOptimizations(tc.budget, tc.campaigns);
+    assert.equal(out.greedy.totalRevenue, 0, `${tc.name} greedy revenue`);
+    assert.equal(out.dp.totalRevenue, 0, `${tc.name} dp revenue`);
+    assert.equal(out.comparison.revenueDifference, 0, `${tc.name} revenue difference`);
+    assert.equal(out.comparison.percentageImprovement, null, `${tc.name} percentageImprovement`);
+  }
+
+  const exactExhaustive = (budget, campaigns) => {
+    let bestRev = -1;
+    const n = campaigns.length;
+    for (let mask = 0; mask < 1 << n; mask += 1) {
+      let cost = 0;
+      let rev = 0;
+      for (let i = 0; i < n; i += 1) {
+        if (mask & (1 << i)) {
+          cost += campaigns[i].cost;
+          rev += campaigns[i].revenue;
+        }
+      }
+      if (cost <= budget && rev > bestRev) bestRev = rev;
+    }
+    return bestRev;
+  };
+
+  const cases = [
+    { name: 'Example 1', budget: 5, campaigns: [{ id: 'P', cost: 2, revenue: 3 }, { id: 'Q', cost: 3, revenue: 4 }, { id: 'R', cost: 4, revenue: 5 }] },
+    { name: 'Example 2', budget: 10, campaigns: [{ id: 'A', cost: 6, revenue: 10 }, { id: 'B', cost: 5, revenue: 6 }, { id: 'C', cost: 5, revenue: 6 }] },
+    { name: 'Exercise', budget: 8, campaigns: [{ id: 'M', cost: 3, revenue: 5 }, { id: 'N', cost: 4, revenue: 6 }, { id: 'O', cost: 5, revenue: 8 }] },
+    ...zeroGreedyCases,
+  ];
+
+  let seed = 42;
+  const nextRand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+
+  for (let t = 0; t < 50; t += 1) {
+    const n = 1 + Math.floor(nextRand() * 12);
+    const campaigns = [];
+    let sumCost = 0;
+    for (let i = 0; i < n; i += 1) {
+      const cost = 1 + Math.floor(nextRand() * 25);
+      const revenue = Math.floor(nextRand() * 60);
+      sumCost += cost;
+      campaigns.push({ id: `C${i}`, name: `N${i}`, cost, revenue });
+    }
+    cases.push({ name: `Random#${t}`, budget: Math.floor(nextRand() * (sumCost + 5)), campaigns });
+  }
+
+  assert.equal(cases.length, 57);
+  for (const tc of cases) {
+    const res = runAllOptimizations(tc.budget, tc.campaigns);
+    const optimalRevenue = exactExhaustive(tc.budget, tc.campaigns);
+    assert.equal(res.dp.totalRevenue, optimalRevenue, `${tc.name} DP optimal`);
+    assert.equal(res.bruteForce.totalRevenue, optimalRevenue, `${tc.name} BF optimal`);
+    assert.equal(
+      res.comparison.revenueDifference,
+      res.dp.totalRevenue - res.greedy.totalRevenue,
+      `${tc.name} revenueDifference`
+    );
+
+    for (const algo of [res.greedy, res.dp, res.bruteForce]) {
+      const sumCost = algo.selectedCampaigns.reduce((s, c) => s + c.cost, 0);
+      const sumRev = algo.selectedCampaigns.reduce((s, c) => s + c.revenue, 0);
+      const expectedUtil = tc.budget === 0 ? 0 : Number(((sumCost / tc.budget) * 100).toFixed(2));
+      assert.equal(sumCost, algo.totalCost);
+      assert.equal(sumRev, algo.totalRevenue);
+      assert.ok(algo.totalCost <= tc.budget);
+      assert.equal(algo.unusedBudget, tc.budget - algo.totalCost);
+      assert.equal(algo.budgetUtilization, expectedUtil);
+      assert.equal(new Set(algo.selectedCampaignIds).size, algo.selectedCampaigns.length);
+    }
+  }
+});
+
+test('20. Documents Greedy Number cross-multiplication precision boundary and validates argument order', () => {
+  const teamGreedy = require('../../algorithms/greedy');
+  const a = { id: 'A', cost: 100000001, revenue: 100000002 };
+  const b = { id: 'B', cost: 100000000, revenue: 100000001 };
+
+  // Safe integers whose cross-product exceeds Number.MAX_SAFE_INTEGER lose 1 unit in float arithmetic
+  assert.equal(Number.isSafeInteger(a.cost) && Number.isSafeInteger(a.revenue), true);
+  assert.equal(Number.isSafeInteger(b.cost) && Number.isSafeInteger(b.revenue), true);
+  assert.equal((b.revenue * a.cost) - (a.revenue * b.cost), 0);
+  assert.equal((BigInt(b.revenue) * BigInt(a.cost)) - (BigInt(a.revenue) * BigInt(b.cost)), 1n);
+
+  // Confirms unmodified team greedy preserves insertion order on float tie (coordinate BigInt fix with owner)
+  const greedyResult = teamGreedy([a, b], 100000001);
+  assert.deepEqual(greedyResult.selectedCampaigns, ['A']);
+
+  // Confirms swapped (campaigns, budget) args fail fast with ValidationError instead of silently miscomputing
+  assert.throws(() => runAllOptimizations([a, b], 10), ValidationError);
+});
+
+test('21. Backend validation rejects missing fields, null, arrays, strings, negatives, decimals, and unsafe integers', async () => {
+  const srv = await startTestServer();
+  try {
+    // Top-level JSON literal null is rejected by Express strict JSON parsing with 400 INVALID_JSON
+    const topLevelNullRes = await fetch(`${srv.baseUrl}/api/optimize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: 'null',
+    });
+    const topLevelNullData = await topLevelNullRes.json();
+    assert.equal(topLevelNullRes.status, 400);
+    assert.equal(topLevelNullData.error.code, 'INVALID_JSON');
+
+    const invalidBodies = [
+      JSON.stringify([]),
+      JSON.stringify({ budget: null, campaigns: [] }),
+      JSON.stringify({ budget: 10, campaigns: null }),
+      JSON.stringify({ budget: [], campaigns: [] }),
+      JSON.stringify({ budget: '10', campaigns: [] }),
+      JSON.stringify({ budget: 10, campaigns: 'abc' }),
+      JSON.stringify({ budget: -1, campaigns: [] }),
+      JSON.stringify({ budget: 5.5, campaigns: [] }),
+      JSON.stringify({ budget: Number.MAX_SAFE_INTEGER + 1, campaigns: [] }),
+      JSON.stringify({ budget: 10, campaigns: [[]] }),
+      JSON.stringify({ budget: 10, campaigns: [null] }),
+      JSON.stringify({ budget: 10, campaigns: [{ cost: 2, revenue: 3 }] }),
+      JSON.stringify({ budget: 10, campaigns: [{ id: 'A', revenue: 3 }] }),
+      JSON.stringify({ budget: 10, campaigns: [{ id: 'A', cost: 2 }] }),
+      JSON.stringify({ budget: 10, campaigns: [{ id: null, cost: 2, revenue: 3 }] }),
+      JSON.stringify({ budget: 10, campaigns: [{ id: [], cost: 2, revenue: 3 }] }),
+      JSON.stringify({ budget: 10, campaigns: [{ id: 'A', name: null, cost: 2, revenue: 3 }] }),
+      JSON.stringify({ budget: 10, campaigns: [{ id: 'A', cost: null, revenue: 3 }] }),
+      JSON.stringify({ budget: 10, campaigns: [{ id: 'A', cost: [], revenue: 3 }] }),
+      JSON.stringify({ budget: 10, campaigns: [{ id: 'A', cost: '5', revenue: 3 }] }),
+      JSON.stringify({ budget: 10, campaigns: [{ id: 'A', cost: 0, revenue: 3 }] }),
+      JSON.stringify({ budget: 10, campaigns: [{ id: 'A', cost: -5, revenue: 3 }] }),
+      JSON.stringify({ budget: 10, campaigns: [{ id: 'A', cost: 2.5, revenue: 3 }] }),
+      JSON.stringify({ budget: 10, campaigns: [{ id: 'A', cost: Number.MAX_SAFE_INTEGER + 1, revenue: 3 }] }),
+      JSON.stringify({ budget: 10, campaigns: [{ id: 'A', cost: 2, revenue: null }] }),
+      JSON.stringify({ budget: 10, campaigns: [{ id: 'A', cost: 2, revenue: [] }] }),
+      JSON.stringify({ budget: 10, campaigns: [{ id: 'A', cost: 2, revenue: '6' }] }),
+      JSON.stringify({ budget: 10, campaigns: [{ id: 'A', cost: 2, revenue: -2 }] }),
+      JSON.stringify({ budget: 10, campaigns: [{ id: 'A', cost: 2, revenue: 3.5 }] }),
+      JSON.stringify({ budget: 10, campaigns: [{ id: 'A', cost: 2, revenue: Number.MAX_SAFE_INTEGER + 1 }] }),
+    ];
+
+    for (const rawBody of invalidBodies) {
+      const res = await fetch(`${srv.baseUrl}/api/optimize`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: rawBody,
+      });
+      const data = await res.json();
+      assert.equal(res.status, 400, `Expected 400 for body ${rawBody}`);
+      assert.equal(data.error.code, 'VALIDATION_ERROR');
+    }
+  } finally {
+    await srv.close();
+  }
+});
+
+test('22. Exact resource limits and +1 beyond for DP budget/cells and Brute Force optimize/benchmark caps', async () => {
+  const srv = await startTestServer();
+  try {
+    // Exact DEFAULT_MAX_BUDGET (1,000,000) passes with empty campaigns; +1 fails
+    const maxBudgetRes = await fetch(`${srv.baseUrl}/api/optimize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ budget: DEFAULT_MAX_BUDGET, campaigns: [] }),
+    });
+    assert.equal(maxBudgetRes.status, 200);
+
+    const overBudgetRes = await fetch(`${srv.baseUrl}/api/optimize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ budget: DEFAULT_MAX_BUDGET + 1, campaigns: [] }),
+    });
+    assert.equal(overBudgetRes.status, 400);
+
+    // Exact DEFAULT_MAX_DP_CELLS: (5 + 1) * (999,999 + 1) = 6,000,000 passes; budget 1,000,000 (6,000,006) fails
+    const fiveCampaigns = Array.from({ length: 5 }, (_, i) => ({
+      id: `DP${i + 1}`,
+      cost: 200_000,
+      revenue: 10 + i,
+    }));
+    const exactCellsRes = await fetch(`${srv.baseUrl}/api/optimize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ budget: 999_999, campaigns: fiveCampaigns }),
+    });
+    const exactCellsData = await exactCellsRes.json();
+    assert.equal(exactCellsRes.status, 200);
+    assert.equal(exactCellsData.dp.totalRevenue, 50);
+
+    const overCellsRes = await fetch(`${srv.baseUrl}/api/optimize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ budget: 1_000_000, campaigns: fiveCampaigns }),
+    });
+    assert.equal(overCellsRes.status, 400);
+
+    // Benchmark Brute Force exact boundary: n=15 executes BF; n=16 skips BF
+    const bfCapRes = await fetch(`${srv.baseUrl}/api/benchmark`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        seed: 20261211,
+        warmupRuns: 0,
+        repetitions: 1,
+        campaignCounts: [BENCHMARK_LIMITS.maxBruteForceCampaigns, BENCHMARK_LIMITS.maxBruteForceCampaigns + 1],
+        scalingBudget: 200,
+        budgetScalingCampaignCount: 5,
+        budgetScalingBudgets: [50],
+      }),
+    });
+    const bfCapData = await bfCapRes.json();
+    assert.equal(bfCapRes.status, 200);
+
+    const atCap = bfCapData.comparisons.find(
+      (c) => c.scenarioId === `campaign-scaling-${BENCHMARK_LIMITS.maxBruteForceCampaigns}`
+    );
+    const overCap = bfCapData.comparisons.find(
+      (c) => c.scenarioId === `campaign-scaling-${BENCHMARK_LIMITS.maxBruteForceCampaigns + 1}`
+    );
+    assert.equal(atCap.bruteForceSkipped, false);
+    assert.equal(atCap.bruteForceRevenue, atCap.dpRevenue);
+    assert.equal(overCap.bruteForceSkipped, true);
+    assert.equal(overCap.bruteForceRevenue, null);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('23. Benchmark reproducibility and identical dataset delivery across Greedy, DP, and Brute Force', async () => {
+  const srv = await startTestServer();
+  try {
+    const body = JSON.stringify({
+      seed: 987654,
+      warmupRuns: 1,
+      repetitions: 2,
+      campaignCounts: [8, 12],
+      scalingBudget: 250,
+      budgetScalingCampaignCount: 10,
+      budgetScalingBudgets: [100, 300],
+    });
+
+    const [res1, res2] = await Promise.all([
+      fetch(`${srv.baseUrl}/api/benchmark`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }),
+      fetch(`${srv.baseUrl}/api/benchmark`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }),
+    ]);
+    const [data1, data2] = await Promise.all([res1.json(), res2.json()]);
+
+    assert.equal(res1.status, 200);
+    assert.equal(res2.status, 200);
+
+    const stripTiming = (rows) =>
+      rows.map(({ greedyTimeMs, dpTimeMs, bruteForceTimeMs, ...deterministic }) => deterministic);
+
+    assert.deepEqual(stripTiming(data1.comparisons), stripTiming(data2.comparisons));
+
+    // Verify all algorithms evaluated identical dataset contents without mutating source dataset
+    const dataset = generateCampaignDataset({ count: 10, seed: 987654 });
+    const snapshot = JSON.stringify(dataset);
+    const scenarioOutcome = benchmarkScenario({
+      scenarioId: 'identical-dataset-check',
+      category: 'unit',
+      label: 'Identical input verification',
+      budget: 250,
+      campaigns: dataset,
+      warmupRuns: 0,
+      repetitions: 2,
+    });
+    assert.equal(JSON.stringify(dataset), snapshot);
+    assert.equal(scenarioOutcome.comparison.dpRevenue, scenarioOutcome.comparison.bruteForceRevenue);
+    assert.equal(scenarioOutcome.records.every((r) => r.campaignCount === 10 && r.budget === 250), true);
+  } finally {
+    await srv.close();
+  }
+});

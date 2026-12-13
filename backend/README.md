@@ -184,8 +184,8 @@ Example (`400 Bad Request`):
 
 - **Brute Force ($O(2^n)$ time):** Exponential in campaign count; capped at `20` campaigns in `/api/optimize` and `15` campaigns in multi-repetition `/api/benchmark` runs.
 - **0/1 Knapsack DP ($O(n \times W)$ time & space):** Pseudo-polynomial in integer budget $W$; bounded by `DEFAULT_MAX_BUDGET = 1,000,000` and `DEFAULT_MAX_DP_CELLS = 6,000,000` to keep single-request V8 heap allocations safe on constrained hosts. Because Node.js runs synchronous JS on a single event loop thread, concurrent `/api/optimize` DP calls execute sequentially rather than allocating DP tables in parallel.
-- **Greedy ($O(n \log n)$ time):** Fast ratio heuristic; not guaranteed optimal when campaigns are indivisible.
-- **Expected Revenue Disclaimer:** Returned revenue values are pre-campaign estimates, not guaranteed profit.
+- **Greedy ($O(n \log n)$ time):** Fast ratio heuristic; not guaranteed optimal when campaigns are indivisible. Note that the team's `algorithms/greedy.js` comparator uses JavaScript `Number` cross-multiplication (`b.revenue * a.cost - a.revenue * b.cost`), which can lose precision only when `revenue * cost > Number.MAX_SAFE_INTEGER` (exact `BigInt` comparison should be coordinated with the algorithm module owner if huge inputs are expected).
+- **Expected Revenue Disclaimer:** All revenue totals represent deterministic expected revenue computed strictly from the supplied campaign inputs, not guaranteed real-world profit.
 
 ---
 
