@@ -1,0 +1,21 @@
+scenario_id,category,label,campaign_count,budget,algorithm,selected_campaign_count,total_cost,total_revenue,unused_budget,budget_utilization_pct,execution_time_ms
+campaign-scaling-10,campaign-count-scaling,10 Campaigns (Budget 1000),10,1000,greedy,8,965,2479,35,96.5,0.0186
+campaign-scaling-10,campaign-count-scaling,10 Campaigns (Budget 1000),10,1000,dp,8,965,2479,35,96.5,0.2209
+campaign-scaling-10,campaign-count-scaling,10 Campaigns (Budget 1000),10,1000,brute-force,8,965,2479,35,96.5,0.0409
+campaign-scaling-20,campaign-count-scaling,20 Campaigns (Budget 1000),20,1000,greedy,10,927,3241,73,92.7,0.0175
+campaign-scaling-20,campaign-count-scaling,20 Campaigns (Budget 1000),20,1000,dp,10,989,3336,11,98.9,0.1097
+campaign-scaling-30,campaign-count-scaling,30 Campaigns (Budget 1000),30,1000,greedy,13,945,3793,55,94.5,0.0197
+campaign-scaling-30,campaign-count-scaling,30 Campaigns (Budget 1000),30,1000,dp,13,992,3860,8,99.2,0.1559
+budget-scaling-250,budget-scaling,20 Campaigns (Budget 250),20,250,greedy,6,241,2051,9,96.4,0.0145
+budget-scaling-250,budget-scaling,20 Campaigns (Budget 250),20,250,dp,6,241,2051,9,96.4,0.0355
+budget-scaling-500,budget-scaling,20 Campaigns (Budget 500),20,500,greedy,8,443,2786,57,88.6,0.0143
+budget-scaling-500,budget-scaling,20 Campaigns (Budget 500),20,500,dp,8,443,2786,57,88.6,0.0589
+budget-scaling-1000,budget-scaling,20 Campaigns (Budget 1000),20,1000,greedy,11,929,3537,71,92.9,0.015
+budget-scaling-1000,budget-scaling,20 Campaigns (Budget 1000),20,1000,dp,11,929,3537,71,92.9,0.1063
+budget-scaling-2500,budget-scaling,20 Campaigns (Budget 2500),20,2500,greedy,20,2322,4581,178,92.88,0.0183
+budget-scaling-2500,budget-scaling,20 Campaigns (Budget 2500),20,2500,dp,20,2322,4581,178,92.88,0.2888
+budget-scaling-5000,budget-scaling,20 Campaigns (Budget 5000),20,5000,greedy,20,2322,4581,2678,46.44,0.0175
+budget-scaling-5000,budget-scaling,20 Campaigns (Budget 5000),20,5000,dp,20,2322,4581,2678,46.44,0.4795
+assignment-example-2,deterministic-counterexample,Assignment Example 2 (Greedy=10 vs DP=12),3,10,greedy,1,6,10,4,60,0.0022
+assignment-example-2,deterministic-counterexample,Assignment Example 2 (Greedy=10 vs DP=12),3,10,dp,2,10,12,0,100,0.0034
+assignment-example-2,deterministic-counterexample,Assignment Example 2 (Greedy=10 vs DP=12),3,10,brute-force,2,10,12,0,100,0.0025
