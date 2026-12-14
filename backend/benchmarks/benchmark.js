@@ -5,29 +5,32 @@ const os = require('node:os');
 const path = require('node:path');
 
 const { runGreedy, runKnapsackDP, runBruteForce } = require('../services/algorithmRunner');
-const { ValidationError, validateDpResourceLimits } = require('../services/validation');
+const { ValidationError, validateDpResourceLimits, MODEL_ASSUMPTIONS } = require('../services/validation');
 
 const DEFAULT_BENCHMARK_CONFIG = {
   seed: 20261211,
   warmupRuns: 5,
   repetitions: 15,
-  campaignCounts: [10, 20, 30],
-  scalingBudget: 1000,
-  budgetScalingCampaignCount: 20,
-  budgetScalingBudgets: [250, 500, 1000, 2500, 5000],
+  resourceCounts: [10, 20, 30],
+  scalingBudget: 5000,
+  budgetScalingResourceCount: 20,
+  budgetScalingBudgets: [2500, 5000, 10000, 20000, 30000],
 };
 
 const BENCHMARK_LIMITS = {
-  maxCampaignCount: 100,
+  maxResourceCount: 100,
   maxBudget: 50_000,
   maxScenarios: 15,
   maxWarmupRuns: 20,
   maxRepetitions: 50,
   // Brute Force runs O(2^n) per repetition; cap multi-repetition benchmarks at 15.
-  maxBruteForceCampaigns: 15,
+  maxBruteForceResources: 15,
   // Cap aggregate DP cell evaluations across all scenarios * (warmupRuns + repetitions).
   maxTotalWorkCells: 50_000_000,
 };
+
+const ILLUSTRATIVE_PROVIDERS = ['AWS', 'Azure', 'GCP'];
+const ILLUSTRATIVE_CATEGORIES = ['compute', 'database', 'storage', 'cache'];
 
 function createSeededRng(seed) {
   let state = seed >>> 0;
@@ -39,30 +42,36 @@ function createSeededRng(seed) {
   };
 }
 
-function generateCampaignDataset({
+/**
+ * Generates deterministic, illustrative cloud resource datasets (INR monthlyCost
+ * and user-scale Capacity Units) for reproducible benchmarking.
+ */
+function generateResourceDataset({
   count,
   seed,
-  minCost = 20,
-  maxCost = 220,
-  minRevenue = 25,
-  maxRevenue = 450,
+  minCost = 500,
+  maxCost = 4500,
+  minCapacity = 5,
+  maxCapacity = 120,
 }) {
   const rng = createSeededRng(seed);
-  const campaigns = [];
+  const resources = [];
 
   for (let i = 1; i <= count; i++) {
-    const cost = minCost + Math.floor(rng() * (maxCost - minCost + 1));
-    const revenue = minRevenue + Math.floor(rng() * (maxRevenue - minRevenue + 1));
+    const monthlyCost = minCost + Math.floor(rng() * (maxCost - minCost + 1));
+    const capacity = minCapacity + Math.floor(rng() * (maxCapacity - minCapacity + 1));
     const padded = String(i).padStart(2, '0');
-    campaigns.push({
-      id: `CMP-${padded}`,
-      name: `Sponsored Campaign ${padded}`,
-      cost,
-      revenue,
+    resources.push({
+      id: `RES-${padded}`,
+      name: `Cloud Resource ${padded}`,
+      provider: ILLUSTRATIVE_PROVIDERS[(i - 1) % ILLUSTRATIVE_PROVIDERS.length],
+      category: ILLUSTRATIVE_CATEGORIES[(i - 1) % ILLUSTRATIVE_CATEGORIES.length],
+      monthlyCost,
+      capacity,
     });
   }
 
-  return campaigns;
+  return resources;
 }
 
 function computeMedian(values) {
@@ -83,11 +92,11 @@ function validateBenchmarkConfig(rawConfig = {}) {
     seed: rawConfig.seed ?? DEFAULT_BENCHMARK_CONFIG.seed,
     warmupRuns: rawConfig.warmupRuns ?? DEFAULT_BENCHMARK_CONFIG.warmupRuns,
     repetitions: rawConfig.repetitions ?? DEFAULT_BENCHMARK_CONFIG.repetitions,
-    campaignCounts: rawConfig.campaignCounts ?? DEFAULT_BENCHMARK_CONFIG.campaignCounts,
+    resourceCounts: rawConfig.resourceCounts ?? DEFAULT_BENCHMARK_CONFIG.resourceCounts,
     scalingBudget: rawConfig.scalingBudget ?? DEFAULT_BENCHMARK_CONFIG.scalingBudget,
-    budgetScalingCampaignCount:
-      rawConfig.budgetScalingCampaignCount ??
-      DEFAULT_BENCHMARK_CONFIG.budgetScalingCampaignCount,
+    budgetScalingResourceCount:
+      rawConfig.budgetScalingResourceCount ??
+      DEFAULT_BENCHMARK_CONFIG.budgetScalingResourceCount,
     budgetScalingBudgets:
       rawConfig.budgetScalingBudgets ?? DEFAULT_BENCHMARK_CONFIG.budgetScalingBudgets,
   };
@@ -113,28 +122,28 @@ function validateBenchmarkConfig(rawConfig = {}) {
       `repetitions must be an integer between 1 and ${BENCHMARK_LIMITS.maxRepetitions}.`
     );
   }
-  if (!Array.isArray(config.campaignCounts) || config.campaignCounts.length === 0) {
-    throw new ValidationError('campaignCounts must be a non-empty array of integers.');
+  if (!Array.isArray(config.resourceCounts) || config.resourceCounts.length === 0) {
+    throw new ValidationError('resourceCounts must be a non-empty array of integers.');
   }
   if (!Array.isArray(config.budgetScalingBudgets) || config.budgetScalingBudgets.length === 0) {
     throw new ValidationError('budgetScalingBudgets must be a non-empty array of integers.');
   }
 
-  for (const count of config.campaignCounts) {
-    if (!Number.isSafeInteger(count) || count < 1 || count > BENCHMARK_LIMITS.maxCampaignCount) {
+  for (const count of config.resourceCounts) {
+    if (!Number.isSafeInteger(count) || count < 1 || count > BENCHMARK_LIMITS.maxResourceCount) {
       throw new ValidationError(
-        `Each campaignCount must be an integer between 1 and ${BENCHMARK_LIMITS.maxCampaignCount}.`
+        `Each resourceCount must be an integer between 1 and ${BENCHMARK_LIMITS.maxResourceCount}.`
       );
     }
   }
 
   if (
-    !Number.isSafeInteger(config.budgetScalingCampaignCount) ||
-    config.budgetScalingCampaignCount < 1 ||
-    config.budgetScalingCampaignCount > BENCHMARK_LIMITS.maxCampaignCount
+    !Number.isSafeInteger(config.budgetScalingResourceCount) ||
+    config.budgetScalingResourceCount < 1 ||
+    config.budgetScalingResourceCount > BENCHMARK_LIMITS.maxResourceCount
   ) {
     throw new ValidationError(
-      `budgetScalingCampaignCount must be an integer between 1 and ${BENCHMARK_LIMITS.maxCampaignCount}.`
+      `budgetScalingResourceCount must be an integer between 1 and ${BENCHMARK_LIMITS.maxResourceCount}.`
     );
   }
 
@@ -157,25 +166,25 @@ function validateBenchmarkConfig(rawConfig = {}) {
   }
 
   const totalScenarios =
-    config.campaignCounts.length + config.budgetScalingBudgets.length + 1;
+    config.resourceCounts.length + config.budgetScalingBudgets.length + 1;
   if (totalScenarios > BENCHMARK_LIMITS.maxScenarios) {
     throw new ValidationError(
       `Total scenario count (${totalScenarios}) exceeds the limit of ${BENCHMARK_LIMITS.maxScenarios}.`
     );
   }
 
-  let totalDpCellsPerRun = (3 + 1) * (10 + 1); // Assignment Example 2
-  for (const count of config.campaignCounts) {
+  let totalDpCellsPerRun = (3 + 1) * (25000 + 1); // CloudWise EC2 counterexample
+  for (const count of config.resourceCounts) {
     validateDpResourceLimits(count, config.scalingBudget, {
       maxBudget: BENCHMARK_LIMITS.maxBudget,
     });
     totalDpCellsPerRun += (count + 1) * (config.scalingBudget + 1);
   }
   for (const budget of config.budgetScalingBudgets) {
-    validateDpResourceLimits(config.budgetScalingCampaignCount, budget, {
+    validateDpResourceLimits(config.budgetScalingResourceCount, budget, {
       maxBudget: BENCHMARK_LIMITS.maxBudget,
     });
-    totalDpCellsPerRun += (config.budgetScalingCampaignCount + 1) * (budget + 1);
+    totalDpCellsPerRun += (config.budgetScalingResourceCount + 1) * (budget + 1);
   }
 
   const runsPerScenario = config.warmupRuns + config.repetitions;
@@ -189,19 +198,19 @@ function validateBenchmarkConfig(rawConfig = {}) {
   return config;
 }
 
-function verifyFeasibility(result, budget, inputCampaigns) {
+function verifyFeasibility(result, budget, inputResources) {
   if (result.totalCost > budget) {
     throw new Error(
       `Feasibility violation in ${result.algorithm}: totalCost ${result.totalCost} > budget ${budget}`
     );
   }
 
-  const inputById = new Map(inputCampaigns.map((c) => [c.id, c]));
+  const inputById = new Map(inputResources.map((r) => [r.id, r]));
   const seen = new Set();
   let costSum = 0;
-  let revenueSum = 0;
+  let capacitySum = 0;
 
-  for (const item of result.selectedCampaigns) {
+  for (const item of result.selectedResources) {
     if (!inputById.has(item.id)) {
       throw new Error(`Feasibility violation: unknown selected ID ${item.id}`);
     }
@@ -210,11 +219,11 @@ function verifyFeasibility(result, budget, inputCampaigns) {
     }
     seen.add(item.id);
     const original = inputById.get(item.id);
-    costSum += original.cost;
-    revenueSum += original.revenue;
+    costSum += original.monthlyCost;
+    capacitySum += original.capacity;
   }
 
-  if (costSum !== result.totalCost || revenueSum !== result.totalRevenue) {
+  if (costSum !== result.totalCost || capacitySum !== result.totalCapacity) {
     throw new Error(`Consistency violation in ${result.algorithm} totals.`);
   }
 }
@@ -224,19 +233,19 @@ function benchmarkScenario({
   category,
   label,
   budget,
-  campaigns,
+  resources,
   warmupRuns,
   repetitions,
 }) {
-  const inputSnapshot = JSON.stringify(campaigns);
-  const runBrute = campaigns.length <= BENCHMARK_LIMITS.maxBruteForceCampaigns;
+  const inputSnapshot = JSON.stringify(resources);
+  const runBrute = resources.length <= BENCHMARK_LIMITS.maxBruteForceResources;
 
   for (let w = 0; w < warmupRuns; w++) {
-    runGreedy(budget, campaigns);
-    runKnapsackDP(budget, campaigns);
+    runGreedy(budget, resources);
+    runKnapsackDP(budget, resources);
     if (runBrute) {
-      runBruteForce(budget, campaigns, {
-        maxCampaigns: BENCHMARK_LIMITS.maxBruteForceCampaigns,
+      runBruteForce(budget, resources, {
+        maxResources: BENCHMARK_LIMITS.maxBruteForceResources,
       });
     }
   }
@@ -249,28 +258,28 @@ function benchmarkScenario({
   let bruteResult = null;
 
   for (let r = 0; r < repetitions; r++) {
-    greedyResult = runGreedy(budget, campaigns);
+    greedyResult = runGreedy(budget, resources);
     greedyTimes.push(greedyResult.executionTimeMs);
 
-    dpResult = runKnapsackDP(budget, campaigns);
+    dpResult = runKnapsackDP(budget, resources);
     dpTimes.push(dpResult.executionTimeMs);
 
     if (runBrute) {
-      bruteResult = runBruteForce(budget, campaigns, {
-        maxCampaigns: BENCHMARK_LIMITS.maxBruteForceCampaigns,
+      bruteResult = runBruteForce(budget, resources, {
+        maxResources: BENCHMARK_LIMITS.maxBruteForceResources,
       });
       bruteTimes.push(bruteResult.executionTimeMs);
     }
   }
 
-  if (JSON.stringify(campaigns) !== inputSnapshot) {
+  if (JSON.stringify(resources) !== inputSnapshot) {
     throw new Error(`Input mutation detected in scenario ${scenarioId}`);
   }
 
-  verifyFeasibility(greedyResult, budget, campaigns);
-  verifyFeasibility(dpResult, budget, campaigns);
+  verifyFeasibility(greedyResult, budget, resources);
+  verifyFeasibility(dpResult, budget, resources);
   if (bruteResult) {
-    verifyFeasibility(bruteResult, budget, campaigns);
+    verifyFeasibility(bruteResult, budget, resources);
   }
 
   const greedyMedianMs = Number(computeMedian(greedyTimes).toFixed(4));
@@ -281,12 +290,12 @@ function benchmarkScenario({
     scenarioId,
     category,
     label,
-    campaignCount: campaigns.length,
+    resourceCount: resources.length,
     budget,
     algorithm: result.algorithm,
-    selectedCampaignCount: result.selectedCampaigns.length,
+    selectedResourceCount: result.selectedResources.length,
     totalCost: result.totalCost,
-    totalRevenue: result.totalRevenue,
+    totalCapacity: result.totalCapacity,
     unusedBudget: result.unusedBudget,
     budgetUtilization: result.budgetUtilization,
     executionTimeMs: medianTimeMs,
@@ -300,10 +309,14 @@ function benchmarkScenario({
     records.push(buildRecord(bruteResult, bruteMedianMs));
   }
 
-  const revenueGap = dpResult.totalRevenue - greedyResult.totalRevenue;
+  const capacityGap = dpResult.totalCapacity - greedyResult.totalCapacity;
   const percentageImprovement =
-    greedyResult.totalRevenue > 0
-      ? Number(((revenueGap / greedyResult.totalRevenue) * 100).toFixed(2))
+    greedyResult.totalCapacity > 0
+      ? Number(((capacityGap / greedyResult.totalCapacity) * 100).toFixed(2))
+      : null;
+  const greedyShortfallPercentage =
+    dpResult.totalCapacity > 0
+      ? Number(((capacityGap / dpResult.totalCapacity) * 100).toFixed(2))
       : null;
 
   return {
@@ -312,14 +325,15 @@ function benchmarkScenario({
       scenarioId,
       category,
       label,
-      campaignCount: campaigns.length,
+      resourceCount: resources.length,
       budget,
-      greedyRevenue: greedyResult.totalRevenue,
-      dpRevenue: dpResult.totalRevenue,
-      bruteForceRevenue: bruteResult ? bruteResult.totalRevenue : null,
+      greedyCapacity: greedyResult.totalCapacity,
+      dpCapacity: dpResult.totalCapacity,
+      bruteForceCapacity: bruteResult ? bruteResult.totalCapacity : null,
       bruteForceSkipped: !runBrute,
-      revenueGap,
+      capacityGap,
       percentageImprovement,
+      greedyShortfallPercentage,
       greedyUtilization: greedyResult.budgetUtilization,
       dpUtilization: dpResult.budgetUtilization,
       greedyTimeMs: greedyMedianMs,
@@ -333,41 +347,41 @@ function runBenchmarkSuite(rawConfig = {}) {
   const config = validateBenchmarkConfig(rawConfig);
   const scenarios = [];
 
-  config.campaignCounts.forEach((count, index) => {
+  config.resourceCounts.forEach((count, index) => {
     const datasetSeed = config.seed + index * 101;
-    const campaigns = generateCampaignDataset({ count, seed: datasetSeed });
+    const resources = generateResourceDataset({ count, seed: datasetSeed });
     scenarios.push({
-      scenarioId: `campaign-scaling-${count}`,
-      category: 'campaign-count-scaling',
-      label: `${count} Campaigns (Budget ${config.scalingBudget})`,
+      scenarioId: `resource-scaling-${count}`,
+      category: 'resource-count-scaling',
+      label: `${count} Resources (Budget ₹${config.scalingBudget})`,
       budget: config.scalingBudget,
-      campaigns,
+      resources,
     });
   });
 
-  const fixedDataset = generateCampaignDataset({
-    count: config.budgetScalingCampaignCount,
+  const fixedDataset = generateResourceDataset({
+    count: config.budgetScalingResourceCount,
     seed: config.seed + 999,
   });
   for (const budget of config.budgetScalingBudgets) {
     scenarios.push({
       scenarioId: `budget-scaling-${budget}`,
       category: 'budget-scaling',
-      label: `${config.budgetScalingCampaignCount} Campaigns (Budget ${budget})`,
+      label: `${config.budgetScalingResourceCount} Resources (Budget ₹${budget})`,
       budget,
-      campaigns: fixedDataset,
+      resources: fixedDataset,
     });
   }
 
   scenarios.push({
-    scenarioId: 'assignment-example-2',
+    scenarioId: 'cloudwise-example',
     category: 'deterministic-counterexample',
-    label: 'Assignment Example 2 (Greedy=10 vs DP=12)',
-    budget: 10,
-    campaigns: [
-      { id: 'A', name: 'Campaign A', cost: 6, revenue: 10 },
-      { id: 'B', name: 'Campaign B', cost: 5, revenue: 6 },
-      { id: 'C', name: 'Campaign C', cost: 5, revenue: 6 },
+    label: 'CloudWise EC2 Example (Greedy=40 vs DP=50)',
+    budget: 25000,
+    resources: [
+      { id: 'ec2-small', name: 'EC2 Small', provider: 'AWS', category: 'compute', monthlyCost: 5000, capacity: 10 },
+      { id: 'ec2-medium', name: 'EC2 Medium', provider: 'AWS', category: 'compute', monthlyCost: 10000, capacity: 30 },
+      { id: 'ec2-large', name: 'EC2 Large', provider: 'AWS', category: 'compute', monthlyCost: 20000, capacity: 40 },
     ],
   });
 
@@ -394,7 +408,9 @@ function runBenchmarkSuite(rawConfig = {}) {
       repetitions: config.repetitions,
       aggregation: 'median',
       timer: 'process.hrtime.bigint()',
-      bruteForceBenchmarkCap: BENCHMARK_LIMITS.maxBruteForceCampaigns,
+      currency: MODEL_ASSUMPTIONS.currency,
+      capacityUnit: MODEL_ASSUMPTIONS.capacityUnit,
+      bruteForceBenchmarkCap: BENCHMARK_LIMITS.maxBruteForceResources,
       environment: {
         nodeVersion: process.version,
         platform: os.platform(),
@@ -415,12 +431,12 @@ function formatResultsAsCsv(records) {
     'scenario_id',
     'category',
     'label',
-    'campaign_count',
+    'resource_count',
     'budget',
     'algorithm',
-    'selected_campaign_count',
+    'selected_resource_count',
     'total_cost',
-    'total_revenue',
+    'total_capacity',
     'unused_budget',
     'budget_utilization_pct',
     'execution_time_ms',
@@ -439,12 +455,12 @@ function formatResultsAsCsv(records) {
       r.scenarioId,
       r.category,
       r.label,
-      r.campaignCount,
+      r.resourceCount,
       r.budget,
       r.algorithm,
-      r.selectedCampaignCount,
+      r.selectedResourceCount,
       r.totalCost,
-      r.totalRevenue,
+      r.totalCapacity,
       r.unusedBudget,
       r.budgetUtilization,
       r.executionTimeMs,
@@ -471,7 +487,7 @@ module.exports = {
   DEFAULT_BENCHMARK_CONFIG,
   BENCHMARK_LIMITS,
   createSeededRng,
-  generateCampaignDataset,
+  generateResourceDataset,
   computeMedian,
   validateBenchmarkConfig,
   benchmarkScenario,

@@ -43,7 +43,7 @@ const app = createApp();
 
 if (require.main === module) {
   app.listen(PORT, () => {
-    console.log(`AdPack backend server listening on port ${PORT}`);
+    console.log(`CloudWise backend server listening on port ${PORT}`);
   });
 }
 

@@ -5,7 +5,8 @@ const teamGreedy = require('../../algorithms/greedy');
 const teamKnapsack = require('../../algorithms/knapsack');
 
 const {
-  DEFAULT_MAX_BRUTE_FORCE_CAMPAIGNS,
+  DEFAULT_MAX_BRUTE_FORCE_RESOURCES,
+  MODEL_ASSUMPTIONS,
   ValidationError,
   validateOptimizationInput,
   validateDpResourceLimits,
@@ -13,62 +14,61 @@ const {
 } = require('./validation');
 
 /**
- * Maps selected campaign IDs returned by the team algorithms back to enriched
- * campaign objects with cost, expected revenue, and ratio.
- *
- * @param {Array<string>} selectedIds
- * @param {Array<{ id: string, name: string, cost: number, revenue: number }>} normalizedCampaigns
- * @returns {Array<{ id: string, name: string, cost: number, revenue: number, ratio: number }>}
+ * Maps selected resource IDs returned by the algorithm modules back to enriched
+ * resource objects with monthlyCost, capacity, provider, category, and ratio.
  */
-function hydrateSelectedCampaigns(selectedIds, normalizedCampaigns) {
-  const byId = new Map(normalizedCampaigns.map((c) => [c.id, c]));
+function hydrateSelectedResources(selectedIds, normalizedResources) {
+  const byId = new Map(normalizedResources.map((r) => [r.id, r]));
   return selectedIds.map((id) => {
-    const campaign = byId.get(id);
-    if (!campaign) {
-      throw new Error(`Algorithm returned unknown campaign ID: "${id}".`);
+    const resource = byId.get(id);
+    if (!resource) {
+      throw new Error(`Algorithm returned unknown resource ID: "${id}".`);
     }
     return {
-      id: campaign.id,
-      name: campaign.name,
-      cost: campaign.cost,
-      revenue: campaign.revenue,
-      ratio: Number((campaign.revenue / campaign.cost).toFixed(4)),
+      id: resource.id,
+      name: resource.name,
+      provider: resource.provider,
+      category: resource.category,
+      monthlyCost: resource.monthlyCost,
+      capacity: resource.capacity,
+      efficiencyRatio: Number((resource.capacity / resource.monthlyCost).toFixed(4)),
     };
   });
 }
 
 /**
- * Executes a team algorithm function `(campaigns, budget)` on a cloned snapshot
+ * Executes an algorithm function `(resources, budget)` on a cloned snapshot
  * with high-resolution timing and returns a standardized result structure.
- *
- * @param {'brute-force' | 'greedy' | 'dp'} algorithmName
- * @param {(campaigns: Array<Object>, budget: number) => Object} algorithmFn
- * @param {number} validBudget
- * @param {Array<Object>} normalizedCampaigns
- * @returns {Object}
  */
-function executeTimedAlgorithm(algorithmName, algorithmFn, validBudget, normalizedCampaigns) {
-  const clonedInput = normalizedCampaigns.map((c) => ({ ...c }));
+function executeTimedAlgorithm(
+  algorithmName,
+  algorithmFn,
+  validBudget,
+  normalizedResources,
+  currentDeploymentCost = null
+) {
+  const clonedInput = normalizedResources.map((r) => ({ ...r }));
 
   const startNs = process.hrtime.bigint();
   const rawResult = algorithmFn(clonedInput, validBudget);
   const executionTimeMs = Number(process.hrtime.bigint() - startNs) / 1e6;
 
-  const selectedCampaigns = hydrateSelectedCampaigns(
-    rawResult.selectedCampaigns,
-    normalizedCampaigns
+  const selectedResources = hydrateSelectedResources(
+    rawResult.selectedResources,
+    normalizedResources
   );
 
   const standardized = buildOptimizationResult({
     algorithm: algorithmName,
-    selectedCampaigns,
+    selectedResources,
     budget: validBudget,
+    currentDeploymentCost,
     executionTimeMs,
   });
 
   if (
     standardized.totalCost !== rawResult.totalCost ||
-    standardized.totalRevenue !== rawResult.totalRevenue
+    standardized.totalCapacity !== rawResult.totalCapacity
   ) {
     throw new Error(`Result consistency mismatch detected in ${algorithmName} output.`);
   }
@@ -77,97 +77,146 @@ function executeTimedAlgorithm(algorithmName, algorithmFn, validBudget, normaliz
 }
 
 /**
- * Runs the team's Greedy algorithm with standardized validation and output.
+ * Runs the Greedy heuristic with standardized validation and output.
  */
-function runGreedy(budget, campaigns) {
-  const { budget: validBudget, campaigns: normalizedCampaigns } =
-    validateOptimizationInput(budget, campaigns);
-  return executeTimedAlgorithm('greedy', teamGreedy, validBudget, normalizedCampaigns);
+function runGreedy(budget, resources, options = {}) {
+  const { budget: validBudget, currentDeploymentCost, resources: normalizedResources } =
+    validateOptimizationInput(budget, resources, options.currentDeploymentCost);
+  return executeTimedAlgorithm(
+    'greedy',
+    teamGreedy,
+    validBudget,
+    normalizedResources,
+    currentDeploymentCost
+  );
 }
 
 /**
- * Runs the team's 0/1 Knapsack DP algorithm with resource bounds and standardized output.
+ * Runs 0/1 Knapsack DP with resource bounds and standardized output.
  */
-function runKnapsackDP(budget, campaigns, options = {}) {
-  const { budget: validBudget, campaigns: normalizedCampaigns } =
-    validateOptimizationInput(budget, campaigns);
+function runKnapsackDP(budget, resources, options = {}) {
+  const { budget: validBudget, currentDeploymentCost, resources: normalizedResources } =
+    validateOptimizationInput(budget, resources, options.currentDeploymentCost);
 
-  validateDpResourceLimits(normalizedCampaigns.length, validBudget, options);
-  return executeTimedAlgorithm('dp', teamKnapsack, validBudget, normalizedCampaigns);
+  validateDpResourceLimits(normalizedResources.length, validBudget, options);
+  return executeTimedAlgorithm(
+    'dp',
+    teamKnapsack,
+    validBudget,
+    normalizedResources,
+    currentDeploymentCost
+  );
 }
 
 /**
- * Runs the team's Brute Force algorithm with an input-size limit (default 20)
- * to protect the server from exponential O(2^n) blocking.
+ * Runs Brute Force with an input-size limit (default 20) to prevent O(2^n) event-loop blocking.
  */
-function runBruteForce(budget, campaigns, options = {}) {
-  const { budget: validBudget, campaigns: normalizedCampaigns } =
-    validateOptimizationInput(budget, campaigns);
+function runBruteForce(budget, resources, options = {}) {
+  const { budget: validBudget, currentDeploymentCost, resources: normalizedResources } =
+    validateOptimizationInput(budget, resources, options.currentDeploymentCost);
 
-  const maxCampaigns = options.maxCampaigns ?? DEFAULT_MAX_BRUTE_FORCE_CAMPAIGNS;
-  if (!Number.isSafeInteger(maxCampaigns) || maxCampaigns < 0) {
-    throw new ValidationError('maxCampaigns option must be a non-negative safe integer.');
+  const maxResources = options.maxResources ?? DEFAULT_MAX_BRUTE_FORCE_RESOURCES;
+  if (!Number.isSafeInteger(maxResources) || maxResources < 0) {
+    throw new ValidationError('maxResources option must be a non-negative safe integer.');
   }
 
-  if (normalizedCampaigns.length > maxCampaigns) {
+  if (normalizedResources.length > maxResources) {
     throw new ValidationError(
-      `Brute Force supports at most ${maxCampaigns} campaigns due to O(2^n) complexity; received ${normalizedCampaigns.length}.`
+      `Brute Force supports at most ${maxResources} resources due to O(2^n) complexity; received ${normalizedResources.length}.`
     );
   }
 
-  return executeTimedAlgorithm('brute-force', teamBruteForce, validBudget, normalizedCampaigns);
+  return executeTimedAlgorithm(
+    'brute-force',
+    teamBruteForce,
+    validBudget,
+    normalizedResources,
+    currentDeploymentCost
+  );
 }
 
 /**
- * Executes Greedy, 0/1 Knapsack DP, and (when within limit) Brute Force
- * on identical validated inputs and computes algorithm comparison metrics.
- *
- * @param {number} budget
- * @param {Array<Object>} campaigns
- * @param {{ maxBudget?: number, maxCells?: number, maxBruteForceCampaigns?: number }} [options]
- * @returns {Object}
+ * Executes Greedy, 0/1 Knapsack DP, and bounded Brute Force on identical validated
+ * inputs and computes allocation, savings, and percentage comparison metrics.
  */
-function runAllOptimizations(budget, campaigns, options = {}) {
-  const { budget: validBudget, campaigns: normalizedCampaigns } =
-    validateOptimizationInput(budget, campaigns);
+function runAllOptimizations(budget, resources, options = {}) {
+  const { budget: validBudget, currentDeploymentCost, resources: normalizedResources } =
+    validateOptimizationInput(budget, resources, options.currentDeploymentCost);
 
-  const maxBruteForceCampaigns =
-    options.maxBruteForceCampaigns ?? DEFAULT_MAX_BRUTE_FORCE_CAMPAIGNS;
+  const maxBruteForceResources =
+    options.maxBruteForceResources ?? DEFAULT_MAX_BRUTE_FORCE_RESOURCES;
+  if (!Number.isSafeInteger(maxBruteForceResources) || maxBruteForceResources < 0) {
+    throw new ValidationError(
+      'maxBruteForceResources option must be a non-negative safe integer.'
+    );
+  }
 
-  validateDpResourceLimits(normalizedCampaigns.length, validBudget, options);
+  validateDpResourceLimits(normalizedResources.length, validBudget, options);
 
-  const dp = executeTimedAlgorithm('dp', teamKnapsack, validBudget, normalizedCampaigns);
-  const greedy = executeTimedAlgorithm('greedy', teamGreedy, validBudget, normalizedCampaigns);
+  const dp = executeTimedAlgorithm(
+    'dp',
+    teamKnapsack,
+    validBudget,
+    normalizedResources,
+    currentDeploymentCost
+  );
+  const greedy = executeTimedAlgorithm(
+    'greedy',
+    teamGreedy,
+    validBudget,
+    normalizedResources,
+    currentDeploymentCost
+  );
 
-  const bruteForceAvailable = normalizedCampaigns.length <= maxBruteForceCampaigns;
+  const bruteForceAvailable = normalizedResources.length <= maxBruteForceResources;
   const bruteForce = bruteForceAvailable
-    ? executeTimedAlgorithm('brute-force', teamBruteForce, validBudget, normalizedCampaigns)
+    ? executeTimedAlgorithm(
+        'brute-force',
+        teamBruteForce,
+        validBudget,
+        normalizedResources,
+        currentDeploymentCost
+      )
     : null;
 
-  const revenueDifference = dp.totalRevenue - greedy.totalRevenue;
+  const capacityDifference = dp.totalCapacity - greedy.totalCapacity;
   const percentageImprovement =
-    greedy.totalRevenue > 0
-      ? Number(((revenueDifference / greedy.totalRevenue) * 100).toFixed(2))
+    greedy.totalCapacity > 0
+      ? Number(((capacityDifference / greedy.totalCapacity) * 100).toFixed(2))
+      : null;
+  const greedyShortfallPercentage =
+    dp.totalCapacity > 0
+      ? Number(((capacityDifference / dp.totalCapacity) * 100).toFixed(2))
       : null;
 
   return {
     budget: validBudget,
-    campaignCount: normalizedCampaigns.length,
+    currency: MODEL_ASSUMPTIONS.currency,
+    capacityUnit: MODEL_ASSUMPTIONS.capacityUnit,
+    resourceCount: normalizedResources.length,
+    currentDeploymentCost,
+    modelAssumptions: MODEL_ASSUMPTIONS,
     greedy,
     dp,
     bruteForce,
     bruteForceAvailable,
     bruteForceMessage: bruteForceAvailable
       ? null
-      : `Brute Force was skipped because ${normalizedCampaigns.length} campaigns exceeds the ${maxBruteForceCampaigns}-campaign limit for O(2^n) execution.`,
+      : `Brute Force was skipped because ${normalizedResources.length} resources exceeds the ${maxBruteForceResources}-resource limit for O(2^n) execution.`,
     comparison: {
-      revenueDifference,
+      capacityDifference,
       percentageImprovement,
-      bruteForceRevenueDifference: bruteForce ? dp.totalRevenue - bruteForce.totalRevenue : null,
+      greedyShortfallPercentage,
+      bruteForceCapacityDifference: bruteForce ? dp.totalCapacity - bruteForce.totalCapacity : null,
       budgetUtilization: {
         greedy: greedy.budgetUtilization,
         dp: dp.budgetUtilization,
         bruteForce: bruteForce ? bruteForce.budgetUtilization : null,
+      },
+      estimatedSavings: {
+        greedy: greedy.estimatedSavings,
+        dp: dp.estimatedSavings,
+        bruteForce: bruteForce ? bruteForce.estimatedSavings : null,
       },
       executionTimeMs: {
         greedy: greedy.executionTimeMs,

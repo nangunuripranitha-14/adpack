@@ -2,7 +2,15 @@
 
 const DEFAULT_MAX_BUDGET = 1_000_000;
 const DEFAULT_MAX_DP_CELLS = 6_000_000;
-const DEFAULT_MAX_BRUTE_FORCE_CAMPAIGNS = 20;
+const DEFAULT_MAX_BRUTE_FORCE_RESOURCES = 20;
+
+const MODEL_ASSUMPTIONS = Object.freeze({
+  model: '0/1-knapsack-independent-resources',
+  currency: 'INR',
+  capacityUnit: 'Capacity Units',
+  description:
+    'Each resource is treated as an independent optional cloud resource or node selectable at most once (0/1 Knapsack). Capacity is a user-supplied, provider-agnostic integer score in Capacity Units, not derived from CPU or RAM.',
+});
 
 /**
  * Custom error class for invalid optimization inputs or resource-limit violations.
@@ -18,86 +26,119 @@ class ValidationError extends Error {
   }
 }
 
+function normalizeOptionalString(value, fallback, fieldLabel, resourceId) {
+  if (value === undefined) {
+    return fallback;
+  }
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new ValidationError(`Resource "${resourceId}" must have a non-empty string ${fieldLabel}.`);
+  }
+  return value.trim();
+}
+
 /**
- * Validates and normalizes optimization budget and campaign array.
- * Allows empty campaign arrays and zero budget as valid inputs.
+ * Validates and normalizes CloudWise budget, optional currentDeploymentCost baseline,
+ * and independent optional cloud resources. Empty arrays and zero budget are valid.
  *
  * @param {number} budget
- * @param {Array<Object>} campaigns
- * @returns {{ budget: number, campaigns: Array<{ id: string, name: string, cost: number, revenue: number }> }}
+ * @param {Array<Object>} resources
+ * @param {number | null} [currentDeploymentCost]
+ * @returns {{ budget: number, currentDeploymentCost: number | null, resources: Array<{ id: string, name: string, provider: string, category: string, monthlyCost: number, capacity: number }> }}
  * @throws {ValidationError}
  */
-function validateOptimizationInput(budget, campaigns) {
+function validateOptimizationInput(budget, resources, currentDeploymentCost = undefined) {
   if (!Number.isSafeInteger(budget) || budget < 0) {
     throw new ValidationError('Budget must be a non-negative safe integer.');
   }
 
-  if (!Array.isArray(campaigns)) {
-    throw new ValidationError('Campaigns must be an array.');
+  let normalizedCurrentCost = null;
+  if (currentDeploymentCost !== undefined && currentDeploymentCost !== null) {
+    if (!Number.isSafeInteger(currentDeploymentCost) || currentDeploymentCost < 0) {
+      throw new ValidationError(
+        'currentDeploymentCost must be a non-negative safe integer when provided.'
+      );
+    }
+    normalizedCurrentCost = currentDeploymentCost;
+  }
+
+  if (!Array.isArray(resources)) {
+    throw new ValidationError('Resources must be an array.');
   }
 
   const seenIds = new Set();
-  const normalizedCampaigns = campaigns.map((campaign, index) => {
-    if (!campaign || typeof campaign !== 'object' || Array.isArray(campaign)) {
-      throw new ValidationError(`Campaign at index ${index} must be a JSON object.`);
+  const normalizedResources = resources.map((resource, index) => {
+    if (!resource || typeof resource !== 'object' || Array.isArray(resource)) {
+      throw new ValidationError(`Resource at index ${index} must be a JSON object.`);
     }
 
-    if (typeof campaign.id !== 'string' || campaign.id.trim().length === 0) {
-      throw new ValidationError(`Campaign at index ${index} must have a non-empty string id.`);
+    if (typeof resource.id !== 'string' || resource.id.trim().length === 0) {
+      throw new ValidationError(`Resource at index ${index} must have a non-empty string id.`);
     }
 
-    const id = campaign.id.trim();
+    const id = resource.id.trim();
     if (seenIds.has(id)) {
-      throw new ValidationError(`Duplicate campaign ID found: "${id}".`);
+      throw new ValidationError(`Duplicate resource ID found: "${id}".`);
     }
     seenIds.add(id);
 
-    let name = id;
-    if (campaign.name !== undefined) {
-      if (typeof campaign.name !== 'string' || campaign.name.trim().length === 0) {
-        throw new ValidationError(`Campaign "${id}" must have a non-empty string name.`);
-      }
-      name = campaign.name.trim();
+    const name = normalizeOptionalString(resource.name, id, 'name', id);
+    const provider = normalizeOptionalString(resource.provider, 'Unspecified', 'provider', id);
+    const category = normalizeOptionalString(resource.category, 'general', 'category', id);
+
+    if (!Number.isSafeInteger(resource.monthlyCost) || resource.monthlyCost <= 0) {
+      throw new ValidationError(`Resource "${id}" must have a positive safe-integer monthlyCost.`);
     }
 
-    if (!Number.isSafeInteger(campaign.cost) || campaign.cost <= 0) {
-      throw new ValidationError(`Campaign "${id}" must have a positive safe-integer cost.`);
-    }
-
-    if (!Number.isSafeInteger(campaign.revenue) || campaign.revenue < 0) {
-      throw new ValidationError(`Campaign "${id}" must have a non-negative safe-integer revenue.`);
+    if (!Number.isSafeInteger(resource.capacity) || resource.capacity < 0) {
+      throw new ValidationError(`Resource "${id}" must have a non-negative safe-integer capacity.`);
     }
 
     return {
       id,
       name,
-      cost: campaign.cost,
-      revenue: campaign.revenue,
+      provider,
+      category,
+      monthlyCost: resource.monthlyCost,
+      capacity: resource.capacity,
     };
   });
 
-  const maxPossibleRevenue = normalizedCampaigns.reduce(
-    (sum, campaign) => sum + BigInt(campaign.revenue),
+  const maxPossibleCost = normalizedResources.reduce(
+    (sum, resource) => sum + BigInt(resource.monthlyCost),
     0n
   );
-  if (maxPossibleRevenue > BigInt(Number.MAX_SAFE_INTEGER)) {
+  if (maxPossibleCost > BigInt(Number.MAX_SAFE_INTEGER)) {
     throw new ValidationError(
-      'Total expected revenue across campaigns must not exceed Number.MAX_SAFE_INTEGER.'
+      'Total monthlyCost across resources must not exceed Number.MAX_SAFE_INTEGER.'
     );
   }
 
-  return { budget, campaigns: normalizedCampaigns };
+  const maxPossibleCapacity = normalizedResources.reduce(
+    (sum, resource) => sum + BigInt(resource.capacity),
+    0n
+  );
+  if (maxPossibleCapacity > BigInt(Number.MAX_SAFE_INTEGER)) {
+    throw new ValidationError(
+      'Total capacity across resources must not exceed Number.MAX_SAFE_INTEGER.'
+    );
+  }
+
+  return {
+    budget,
+    currentDeploymentCost: normalizedCurrentCost,
+    resources: normalizedResources,
+  };
 }
 
 /**
  * Enforces resource bounds before invoking the 2D DP implementation so large
  * budgets cannot allocate excessive memory.
  *
- * @param {number} campaignCount
+ * @param {number} resourceCount
  * @param {number} budget
  * @param {{ maxBudget?: number, maxCells?: number }} [options]
  */
-function validateDpResourceLimits(campaignCount, budget, options = {}) {
+function validateDpResourceLimits(resourceCount, budget, options = {}) {
   const maxBudget = options.maxBudget ?? DEFAULT_MAX_BUDGET;
   const maxCells = options.maxCells ?? DEFAULT_MAX_DP_CELLS;
 
@@ -110,44 +151,50 @@ function validateDpResourceLimits(campaignCount, budget, options = {}) {
 
   if (budget > maxBudget) {
     throw new ValidationError(
-      `Budget (${budget}) exceeds the maximum supported DP budget limit of ${maxBudget}.`
+      `Budget (₹${budget}) exceeds the maximum supported DP budget limit of ₹${maxBudget}.`
     );
   }
 
-  const requiredCells = (campaignCount + 1) * (budget + 1);
+  const requiredCells = (resourceCount + 1) * (budget + 1);
   if (requiredCells > maxCells) {
     throw new ValidationError(
-      `2D DP table size (${requiredCells} cells for ${campaignCount} campaigns and budget ${budget}) exceeds the safety limit of ${maxCells} cells.`
+      `2D DP table size (${requiredCells} cells for ${resourceCount} resources and budget ₹${budget}) exceeds the safety limit of ${maxCells} cells.`
     );
   }
 }
 
 /**
  * Builds a uniform result shape across Brute Force, Greedy, and DP.
- *
- * @param {Object} params
- * @param {'brute-force' | 'greedy' | 'dp'} params.algorithm
- * @param {Array<{ id: string, name: string, cost: number, revenue: number, ratio: number }>} params.selectedCampaigns
- * @param {number} params.budget
- * @param {number} params.executionTimeMs
- * @returns {Object}
+ * Estimated savings are computed strictly as `currentDeploymentCost - totalCost`
+ * only when a baseline is provided; unused budget is never treated as savings.
  */
-function buildOptimizationResult({ algorithm, selectedCampaigns, budget, executionTimeMs }) {
-  const totalCost = selectedCampaigns.reduce((sum, item) => sum + item.cost, 0);
-  const totalRevenue = selectedCampaigns.reduce((sum, item) => sum + item.revenue, 0);
+function buildOptimizationResult({
+  algorithm,
+  selectedResources,
+  budget,
+  currentDeploymentCost = null,
+  executionTimeMs,
+}) {
+  const totalCost = selectedResources.reduce((sum, item) => sum + item.monthlyCost, 0);
+  const totalCapacity = selectedResources.reduce((sum, item) => sum + item.capacity, 0);
   const unusedBudget = budget - totalCost;
   const budgetUtilization =
     budget === 0 ? 0 : Number(((totalCost / budget) * 100).toFixed(2));
+  const estimatedSavings =
+    currentDeploymentCost === null || currentDeploymentCost === undefined
+      ? null
+      : currentDeploymentCost - totalCost;
 
   return {
     algorithm,
-    selectedCampaigns,
-    selectedCampaignIds: selectedCampaigns.map((item) => item.id),
+    selectedResources,
+    selectedResourceIds: selectedResources.map((item) => item.id),
     totalCost,
-    totalRevenue,
+    totalCapacity,
     unusedBudget,
     remainingBudget: unusedBudget,
     budgetUtilization,
+    estimatedSavings,
     executionTimeMs,
   };
 }
@@ -155,7 +202,8 @@ function buildOptimizationResult({ algorithm, selectedCampaigns, budget, executi
 module.exports = {
   DEFAULT_MAX_BUDGET,
   DEFAULT_MAX_DP_CELLS,
-  DEFAULT_MAX_BRUTE_FORCE_CAMPAIGNS,
+  DEFAULT_MAX_BRUTE_FORCE_RESOURCES,
+  MODEL_ASSUMPTIONS,
   ValidationError,
   validateOptimizationInput,
   validateDpResourceLimits,

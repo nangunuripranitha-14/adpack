@@ -7,7 +7,10 @@ const optimizeRouter = require('./routes/optimize');
 const benchmarkRouter = require('./routes/benchmark');
 const {
   ValidationError,
-  DEFAULT_MAX_BRUTE_FORCE_CAMPAIGNS,
+  DEFAULT_MAX_BUDGET,
+  DEFAULT_MAX_DP_CELLS,
+  DEFAULT_MAX_BRUTE_FORCE_RESOURCES,
+  MODEL_ASSUMPTIONS,
 } = require('./services/validation');
 
 /**
@@ -54,9 +57,14 @@ function createApp(options = {}) {
   app.get('/api/health', (_req, res) => {
     res.status(200).json({
       status: 'ok',
-      service: 'AdPack Backend API',
+      service: 'CloudWise Backend API',
+      model: MODEL_ASSUMPTIONS.model,
+      currency: MODEL_ASSUMPTIONS.currency,
+      capacityUnit: MODEL_ASSUMPTIONS.capacityUnit,
       algorithms: ['brute-force', 'greedy', 'dp'],
-      bruteForceMaxCampaigns: DEFAULT_MAX_BRUTE_FORCE_CAMPAIGNS,
+      bruteForceMaxResources: DEFAULT_MAX_BRUTE_FORCE_RESOURCES,
+      dpMaxBudget: DEFAULT_MAX_BUDGET,
+      dpMaxCells: DEFAULT_MAX_DP_CELLS,
       timestamp: new Date().toISOString(),
       uptimeSeconds: Number(process.uptime().toFixed(2)),
     });
