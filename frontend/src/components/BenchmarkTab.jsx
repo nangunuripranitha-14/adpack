@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
+import { formatCurrencyINR, formatImprovementPercent } from '../formatters';
+import { BENCHMARK_LIMITS, validateBenchmarkForm } from '../validation';
 
-function RevenueComparisonChart({ rows }) {
+function CapacityComparisonChart({ rows }) {
   if (!rows.length) return null;
   const width = 620;
   const height = 240;
@@ -10,25 +12,25 @@ function RevenueComparisonChart({ rows }) {
   const padBottom = 46;
   const plotW = width - padLeft - padRight;
   const plotH = height - padTop - padBottom;
-  const maxVal = Math.max(...rows.map((r) => Math.max(r.dpRevenue, r.greedyRevenue)), 1);
+  const maxVal = Math.max(...rows.map((r) => Math.max(r.dpCapacity, r.greedyCapacity)), 1);
   const groupW = plotW / rows.length;
   const barW = Math.min(28, groupW * 0.32);
 
   return (
     <div className="chart-card">
-      <h3>Greedy vs. DP Revenue (Dataset Scaling)</h3>
-      <svg viewBox={`0 0 ${width} ${height}`} className="svg-chart" role="img" aria-label="Greedy vs DP Revenue Chart">
+      <h3>Greedy vs. DP Capacity (Dataset Scaling)</h3>
+      <svg viewBox={`0 0 ${width} ${height}`} className="svg-chart" role="img" aria-label="Greedy vs DP Capacity Chart">
         <line x1={padLeft} y1={padTop + plotH} x2={width - padRight} y2={padTop + plotH} stroke="#d4d4d8" />
         <line x1={padLeft} y1={padTop} x2={padLeft} y2={padTop + plotH} stroke="#d4d4d8" />
 
         {rows.map((row, i) => {
           const cx = padLeft + groupW * i + groupW / 2;
-          const greedyH = (row.greedyRevenue / maxVal) * plotH;
-          const dpH = (row.dpRevenue / maxVal) * plotH;
+          const greedyH = (row.greedyCapacity / maxVal) * plotH;
+          const dpH = (row.dpCapacity / maxVal) * plotH;
           const shortLabel =
-            row.scenarioId === 'assignment-example-2'
-              ? 'Ex. 2'
-              : `n=${row.campaignCount}`;
+            row.scenarioId === 'cloudwise-example'
+              ? 'EC2 Ex.'
+              : `n=${row.resourceCount}`;
 
           return (
             <g key={row.scenarioId}>
@@ -64,7 +66,7 @@ function RevenueComparisonChart({ rows }) {
                 fontSize="10"
                 fill="#166534"
               >
-                +{row.revenueGap}
+                +{row.capacityGap} CU
               </text>
             </g>
           );
@@ -78,9 +80,9 @@ function RevenueComparisonChart({ rows }) {
         </text>
       </svg>
       <div className="chart-legend">
-        <span><i className="dot greedy-dot" /> Greedy Revenue</span>
-        <span><i className="dot dp-dot" /> 0/1 Knapsack DP Revenue</span>
-        <span className="legend-gap">+N = Revenue Gap</span>
+        <span><i className="dot greedy-dot" /> Greedy Capacity (CU)</span>
+        <span><i className="dot dp-dot" /> 0/1 Knapsack DP Capacity (CU)</span>
+        <span className="legend-gap">+N CU = Capacity Gap</span>
       </div>
     </div>
   );
@@ -111,7 +113,7 @@ function BudgetScalingChart({ rows }) {
 
   return (
     <div className="chart-card">
-      <h3>DP Runtime Scaling vs. Budget W — O(n·W)</h3>
+      <h3>DP Runtime Scaling vs. Budget B — O(n·B)</h3>
       <svg viewBox={`0 0 ${width} ${height}`} className="svg-chart" role="img" aria-label="DP Runtime vs Budget Chart">
         <line x1={padLeft} y1={padTop + plotH} x2={width - padRight} y2={padTop + plotH} stroke="#d4d4d8" />
         <line x1={padLeft} y1={padTop} x2={padLeft} y2={padTop + plotH} stroke="#d4d4d8" />
@@ -141,10 +143,10 @@ function BudgetScalingChart({ rows }) {
               x={x}
               y={padTop + plotH + 18}
               textAnchor="middle"
-              fontSize="11"
+              fontSize="10"
               fill="#71717a"
             >
-              W={row.budget}
+              {formatCurrencyINR(row.budget)}
             </text>
           </g>
         ))}
@@ -157,13 +159,13 @@ function BudgetScalingChart({ rows }) {
         </text>
       </svg>
       <div className="chart-legend">
-        <span>Demonstrates pseudo-polynomial O(n·W) runtime growth as integer budget W increases.</span>
+        <span>Demonstrates pseudo-polynomial O(n·B) runtime growth as integer INR budget B increases.</span>
       </div>
     </div>
   );
 }
 
-function CampaignRuntimeChart({ rows }) {
+function ResourceRuntimeChart({ rows }) {
   if (!rows.length) return null;
   const width = 620;
   const height = 240;
@@ -182,8 +184,8 @@ function CampaignRuntimeChart({ rows }) {
 
   return (
     <div className="chart-card">
-      <h3>Execution Time vs. Campaign Count (ms)</h3>
-      <svg viewBox={`0 0 ${width} ${height}`} className="svg-chart" role="img" aria-label="Execution Time vs Campaign Count Chart">
+      <h3>Execution Time vs. Resource Count (ms)</h3>
+      <svg viewBox={`0 0 ${width} ${height}`} className="svg-chart" role="img" aria-label="Execution Time vs Resource Count Chart">
         <line x1={padLeft} y1={padTop + plotH} x2={width - padRight} y2={padTop + plotH} stroke="#d4d4d8" />
         <line x1={padLeft} y1={padTop} x2={padLeft} y2={padTop + plotH} stroke="#d4d4d8" />
 
@@ -230,7 +232,7 @@ function CampaignRuntimeChart({ rows }) {
                 fontSize="11"
                 fill="#71717a"
               >
-                n={row.campaignCount}
+                n={row.resourceCount}
               </text>
             </g>
           );
@@ -258,39 +260,41 @@ export default function BenchmarkTab({
   error,
   onRunBenchmark,
 }) {
-  const [campaignCountsText, setCampaignCountsText] = useState('10, 20, 30');
-  const [scalingBudget, setScalingBudget] = useState('500');
-  const [budgetsText, setBudgetsText] = useState('100, 500, 1000, 2500, 5000');
+  const [resourceCountsText, setResourceCountsText] = useState('10, 20, 30');
+  const [scalingBudget, setScalingBudget] = useState('5000');
+  const [budgetsText, setBudgetsText] = useState('2500, 5000, 10000, 20000, 30000');
+  const [localError, setLocalError] = useState('');
 
   const handleRun = (e) => {
     e.preventDefault();
-    const campaignCounts = campaignCountsText
-      .split(',')
-      .map((s) => Number(s.trim()))
-      .filter((n) => Number.isInteger(n) && n > 0);
-    const budgetScalingBudgets = budgetsText
-      .split(',')
-      .map((s) => Number(s.trim()))
-      .filter((n) => Number.isInteger(n) && n > 0);
+    setLocalError('');
 
-    onRunBenchmark({
-      campaignCounts: campaignCounts.length ? campaignCounts : undefined,
-      scalingBudget: Number(scalingBudget) || undefined,
-      budgetScalingBudgets: budgetScalingBudgets.length ? budgetScalingBudgets : undefined,
+    const validation = validateBenchmarkForm({
+      resourceCountsText,
+      scalingBudget,
+      budgetsText,
     });
+    if (!validation.ok) {
+      setLocalError(validation.error);
+      return;
+    }
+
+    onRunBenchmark(validation.config);
   };
+
+  const displayError = localError || error;
 
   const comparisons = benchmarkData?.comparisons || [];
   const datasetRows = comparisons.filter(
-    (c) => c.category === 'campaign-count-scaling' || c.category === 'deterministic-counterexample'
+    (c) => c.category === 'resource-count-scaling' || c.category === 'deterministic-counterexample'
   );
   const countScalingRows = comparisons.filter(
-    (c) => c.category === 'campaign-count-scaling'
+    (c) => c.category === 'resource-count-scaling'
   );
   const budgetRows = comparisons.filter((c) => c.category === 'budget-scaling');
 
   const maxGapRow = comparisons.reduce(
-    (best, cur) => (!best || cur.revenueGap > best.revenueGap ? cur : best),
+    (best, cur) => (!best || cur.capacityGap > best.capacityGap ? cur : best),
     null
   );
 
@@ -301,41 +305,55 @@ export default function BenchmarkTab({
           <div>
             <h2>Live Benchmark &amp; Scaling Suite</h2>
             <p className="muted-text">
-              Executes seeded, reproducible comparisons via <code>POST /api/benchmark</code> using high-resolution <code>process.hrtime.bigint()</code> algorithm-only timing.
+              Executes seeded, reproducible comparisons on illustrative INR cloud resource datasets via <code>POST /api/benchmark</code> using median <code>process.hrtime.bigint()</code> algorithm-only timings.
             </p>
           </div>
         </div>
 
-        <form onSubmit={handleRun} className="benchmark-form">
+        <form onSubmit={handleRun} noValidate className="benchmark-form">
           <div className="form-field">
-            <label htmlFor="counts-input">Campaign Counts (comma-separated)</label>
+            <label htmlFor="counts-input">Resource Counts (1–100, comma-separated)</label>
             <input
               id="counts-input"
               type="text"
               className="input-control"
-              value={campaignCountsText}
-              onChange={(e) => setCampaignCountsText(e.target.value)}
+              value={resourceCountsText}
+              disabled={loading}
+              onChange={(e) => {
+                setLocalError('');
+                setResourceCountsText(e.target.value);
+              }}
             />
           </div>
           <div className="form-field">
-            <label htmlFor="scaling-budget-input">Dataset Scaling Budget</label>
+            <label htmlFor="scaling-budget-input">Dataset Scaling Budget (₹1–₹50,000)</label>
             <input
               id="scaling-budget-input"
               type="number"
               min="1"
+              max={BENCHMARK_LIMITS.maxBudget}
+              step="1"
               className="input-control"
               value={scalingBudget}
-              onChange={(e) => setScalingBudget(e.target.value)}
+              disabled={loading}
+              onChange={(e) => {
+                setLocalError('');
+                setScalingBudget(e.target.value);
+              }}
             />
           </div>
           <div className="form-field">
-            <label htmlFor="budgets-input">Budget Scaling Values W</label>
+            <label htmlFor="budgets-input">Budget Scaling Values B (₹1–₹50,000)</label>
             <input
               id="budgets-input"
               type="text"
               className="input-control"
               value={budgetsText}
-              onChange={(e) => setBudgetsText(e.target.value)}
+              disabled={loading}
+              onChange={(e) => {
+                setLocalError('');
+                setBudgetsText(e.target.value);
+              }}
             />
           </div>
           <div className="form-field form-submit">
@@ -345,12 +363,46 @@ export default function BenchmarkTab({
           </div>
         </form>
 
-        {error && (
-          <div className="error-banner" role="alert">
-            <strong>Error:</strong> {error}
+        <div className="benchmark-methodology">
+          <strong>What this benchmark measures:</strong> Identical seeded datasets (<code>mulberry32</code>, default seed <code>20261211</code>) run <strong>5 warm-ups</strong> (excluded) plus <strong>15 repetitions</strong> per scenario using <code>process.hrtime.bigint()</code> around algorithm execution only, reporting median runtime in milliseconds. Brute Force runs only when <code>n &le; 15</code>.
+        </div>
+
+        {loading && (
+          <div className="loading-row benchmark-loading">
+            <progress aria-label="Running benchmark suite" />
+            <span className="muted-text">
+              Executing seeded resource-count scaling, budget scaling, and EC2 counterexample scenarios...
+            </span>
+          </div>
+        )}
+
+        {displayError && (
+          <div className="error-banner error-banner-flex" role="alert">
+            <div>
+              <strong>Error:</strong> {displayError}
+            </div>
+            {!localError && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={handleRun}
+                disabled={loading}
+              >
+                Retry
+              </button>
+            )}
           </div>
         )}
       </section>
+
+      {!benchmarkData && !loading && !displayError && (
+        <section className="panel empty-benchmark-state">
+          <h2>Ready to Run Reproducible Benchmarks</h2>
+          <p className="muted-text">
+            Adjust resource counts or INR budget scaling values above and click <strong>Run Benchmark Suite</strong> to compare Greedy heuristic runtime, O(n·B) DP scaling, and exact Brute Force verification.
+          </p>
+        </section>
+      )}
 
       {benchmarkData && (
         <>
@@ -361,17 +413,17 @@ export default function BenchmarkTab({
                 <span className="banner-value">{comparisons.length}</span>
               </div>
               <div className="banner-stat">
-                <span className="banner-label">Largest Revenue Gap</span>
+                <span className="banner-label">Largest Capacity Gap</span>
                 <span className="banner-value">
                   {maxGapRow
-                    ? `+${maxGapRow.revenueGap} (${maxGapRow.percentageImprovement}%)`
+                    ? `+${maxGapRow.capacityGap} CU (${formatImprovementPercent(maxGapRow.percentageImprovement)})`
                     : '—'}
                 </span>
               </div>
               <div className="banner-stat">
                 <span className="banner-label">Seed / Repetitions</span>
                 <span className="banner-value">
-                  {benchmarkData.metadata.seed} / {benchmarkData.metadata.repetitions}x
+                  {benchmarkData.metadata.seed} / {benchmarkData.metadata.repetitions}x (median)
                 </span>
               </div>
               <div className="banner-stat">
@@ -383,39 +435,50 @@ export default function BenchmarkTab({
             </div>
 
             <div className="charts-grid">
-              <RevenueComparisonChart rows={datasetRows} />
+              <CapacityComparisonChart rows={datasetRows} />
               <BudgetScalingChart rows={budgetRows} />
-              <CampaignRuntimeChart rows={countScalingRows} />
+              <ResourceRuntimeChart rows={countScalingRows} />
             </div>
           </section>
 
           <section className="panel">
-            <h2>Scenario Results Table</h2>
-            <div className="table-wrap">
+            <h2 id="benchmark-table-heading">Scenario Results Table</h2>
+            <p className="muted-text benchmark-footnote">
+              Runtime measurements depend on host hardware and runtime environment; DP runtime grows linearly with integer budget B (<code>O(n·B)</code>).
+            </p>
+            <div
+              tabIndex={0}
+              role="region"
+              aria-labelledby="benchmark-table-heading"
+              className="table-wrap sticky-table-wrap"
+            >
               <table className="data-table">
+                <caption className="visually-hidden">
+                  Benchmark scenario comparison of Greedy, 0/1 Knapsack DP, and Brute Force capacity and median execution times
+                </caption>
                 <thead>
                   <tr>
-                    <th>Scenario</th>
-                    <th>n</th>
-                    <th>Budget (W)</th>
-                    <th>Greedy Rev</th>
-                    <th>DP Rev</th>
-                    <th>Revenue Gap</th>
-                    <th>Greedy Time</th>
-                    <th>DP Time</th>
-                    <th>Brute Force Time</th>
+                    <th scope="col">Scenario</th>
+                    <th scope="col">n</th>
+                    <th scope="col">Budget (₹)</th>
+                    <th scope="col">Greedy Cap</th>
+                    <th scope="col">DP Cap</th>
+                    <th scope="col">Capacity Gap</th>
+                    <th scope="col">Greedy Time</th>
+                    <th scope="col">DP Time</th>
+                    <th scope="col">Brute Force Time</th>
                   </tr>
                 </thead>
                 <tbody>
                   {comparisons.map((row) => (
                     <tr key={row.scenarioId}>
-                      <td>{row.label}</td>
-                      <td className="mono">{row.campaignCount}</td>
-                      <td className="mono">{row.budget}</td>
-                      <td className="mono">{row.greedyRevenue}</td>
-                      <td className="mono strong">{row.dpRevenue}</td>
+                      <th scope="row">{row.label}</th>
+                      <td className="mono">{row.resourceCount}</td>
+                      <td className="mono">{formatCurrencyINR(row.budget)}</td>
+                      <td className="mono">{row.greedyCapacity} CU</td>
+                      <td className="mono strong">{row.dpCapacity} CU</td>
                       <td className="mono gap-cell">
-                        +{row.revenueGap} ({row.percentageImprovement}%)
+                        +{row.capacityGap} CU ({formatImprovementPercent(row.percentageImprovement)})
                       </td>
                       <td className="mono">{row.greedyTimeMs} ms</td>
                       <td className="mono">{row.dpTimeMs} ms</td>

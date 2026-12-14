@@ -11,7 +11,7 @@ async function requestJson(path, options = {}) {
       },
       ...options,
     });
-  } catch (err) {
+  } catch {
     throw new Error(
       `Unable to reach backend at ${API_BASE_URL}. Make sure the Express server is running.`
     );
@@ -34,23 +34,48 @@ async function requestJson(path, options = {}) {
     throw error;
   }
 
+  if (!payload || typeof payload !== 'object') {
+    throw new Error('Received a malformed JSON response from the CloudWise API.');
+  }
+
   return payload;
 }
 
-export function fetchHealth() {
-  return requestJson('/api/health', { method: 'GET' });
+export async function fetchHealth() {
+  const data = await requestJson('/api/health', { method: 'GET' });
+  if (typeof data.status !== 'string') {
+    throw new Error('Invalid health response from CloudWise API.');
+  }
+  return data;
 }
 
-export function runOptimize(budget, campaigns) {
-  return requestJson('/api/optimize', {
+export async function runOptimize(budget, resources, currentDeploymentCost = null) {
+  const body = { budget, resources };
+  if (currentDeploymentCost !== null && currentDeploymentCost !== undefined) {
+    body.currentDeploymentCost = currentDeploymentCost;
+  }
+
+  const data = await requestJson('/api/optimize', {
     method: 'POST',
-    body: JSON.stringify({ budget, campaigns }),
+    body: JSON.stringify(body),
   });
+
+  if (!data.dp || !data.greedy || !data.comparison) {
+    throw new Error('Optimization response is missing expected algorithm results.');
+  }
+
+  return data;
 }
 
-export function runBenchmark(config = {}) {
-  return requestJson('/api/benchmark', {
+export async function runBenchmark(config = {}) {
+  const data = await requestJson('/api/benchmark', {
     method: 'POST',
     body: JSON.stringify(config),
   });
+
+  if (!Array.isArray(data.comparisons) || !data.metadata) {
+    throw new Error('Benchmark response is missing comparison data.');
+  }
+
+  return data;
 }
