@@ -4,9 +4,9 @@ export default function ComplexityTab() {
   return (
     <div className="tab-content">
       <section className="panel">
-        <h2>Algorithm Complexity &amp; Trade-offs</h2>
+        <h2>Algorithm Complexity &amp; CloudWise Model Trade-offs</h2>
         <p className="muted-text">
-          Core engineering reference for why 0/1 Knapsack DP outperforms Greedy on indivisible campaign slots, and how its runtime scales.
+          Engineering reference for why 0/1 Knapsack Dynamic Programming outperforms Greedy on indivisible optional cloud resources, and how execution time and memory scale.
         </p>
 
         <div className="table-wrap">
@@ -22,25 +22,25 @@ export default function ComplexityTab() {
             </thead>
             <tbody>
               <tr>
-                <td><strong>Greedy (Ratio-Based)</strong></td>
+                <td><strong>Greedy (Capacity / Cost Ratio)</strong></td>
                 <td className="mono">O(n log n)</td>
                 <td className="mono">O(n)</td>
                 <td>Not guaranteed</td>
-                <td>Fast sorting heuristic, but can leave budget unused on indivisible items.</td>
+                <td>Fast sorting heuristic using exact BigInt ratio comparison, but can leave budget unused on indivisible cloud nodes.</td>
               </tr>
               <tr>
                 <td><strong>0/1 Knapsack DP</strong></td>
-                <td className="mono">O(n · W)</td>
-                <td className="mono">O(n · W) full table / O(W) 1D</td>
+                <td className="mono">O(n · B)</td>
+                <td className="mono">O(n · B)</td>
                 <td>Always optimal (exact)</td>
-                <td>Pseudo-polynomial in integer budget W; bounded in API to prevent memory exhaustion.</td>
+                <td>Pseudo-polynomial in integer monthly budget B (INR); guarded at B &le; ₹1,000,000 and 6,000,000 DP cells in the API.</td>
               </tr>
               <tr>
                 <td><strong>Brute Force</strong></td>
-                <td className="mono">O(2ⁿ)</td>
+                <td className="mono">O(2&#x207F;)</td>
                 <td className="mono">O(n) recursion</td>
                 <td>Always optimal (exact)</td>
-                <td>Exponential blowup; capped at n &le; 20 in /api/optimize and n &le; 15 in benchmarks.</td>
+                <td>Exponential blowup; safely capped at n &le; 20 in /api/optimize and n &le; 15 in benchmarks.</td>
               </tr>
             </tbody>
           </table>
@@ -51,13 +51,13 @@ export default function ComplexityTab() {
         <div>
           <h3>Why Greedy Falls Short</h3>
           <p>
-            Greedy sorts campaigns by <code>revenue / cost</code> ratio and picks from the top down. Because campaigns are indivisible (0/1), picking a high-ratio campaign can block two slightly lower-ratio campaigns that together fill the budget and earn more total revenue (e.g., Sample Example 2: <code>A(6,10)</code> leaves 4 unused vs. <code>&#123;B(5,6), C(5,6)&#125;</code> = 12).
+            Greedy sorts optional resources by descending <code>capacity / monthlyCost</code> ratio and commits irrevocably. On indivisible 0/1 allocations, a high-ratio node can block larger combinations that utilize the budget better—for example, with Budget <code>₹25,000</code>, Greedy picks <code>ec2-medium (₹10,000, 30 CU) + ec2-small (₹5,000, 10 CU)</code> for <code>40 CU</code> (<code>₹10,000</code> unused), whereas DP selects <code>ec2-small + ec2-large</code> for <code>50 CU</code> at full <code>₹25,000</code> utilization.
           </p>
         </div>
         <div>
-          <h3>Why DP Depends on Budget W</h3>
+          <h3>Model Assumptions &amp; Pseudo-Polynomial Scaling</h3>
           <p>
-            DP builds a table over <code>n</code> campaigns and every integer budget state <code>0..W</code>. If <code>W</code> grows very large (e.g., millions), both runtime and memory grow linearly with <code>W</code>—making it <em>pseudo-polynomial</em>. With a 1D array, space drops to <code>O(W)</code>, though reconstructing the selected items requires either storing the 2D table, parent pointers, or divide-and-conquer (Hirschberg-style).
+            CloudWise models each row as an <strong>independent optional 0/1 resource</strong> and treats <code>capacity</code> as a <strong>user-supplied, provider-agnostic integer Capacity Units score</strong> (CPU and RAM are never merged heuristically). Because DP allocates an <code>(n + 1) × (B + 1)</code> table, runtime and memory grow linearly with integer INR budget <code>B</code>—a classic pseudo-polynomial trade-off bounded by backend resource limits.
           </p>
         </div>
       </section>
