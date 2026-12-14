@@ -9,6 +9,9 @@ const path = require('node:path');
 
 const { createApp } = require('../app');
 const { loadLocalEnv } = require('../server');
+const rawBruteForce = require('../../algorithms/bruteForce');
+const rawGreedy = require('../../algorithms/greedy');
+const rawKnapsack = require('../../algorithms/knapsack');
 const {
   runGreedy,
   runKnapsackDP,
@@ -347,7 +350,7 @@ test('6. Validation rejects duplicate IDs, bad metadata strings, unsafe integers
   }
 });
 
-test('7. Greedy uses exact BigInt ratio comparison without floating-point precision loss', () => {
+test('7. Greedy uses exact BigInt ratio comparison and deterministic tie breaking', () => {
   const r1 = { id: 'R1', monthlyCost: 100000001, capacity: 100000002 }; // ratio 1 + 1/100000001
   const r2 = { id: 'R2', monthlyCost: 100000000, capacity: 100000001 }; // strictly higher ratio 1 + 1/100000000
 
@@ -359,6 +362,18 @@ test('7. Greedy uses exact BigInt ratio comparison without floating-point precis
   assert.deepEqual(greedyOut.selectedResourceIds, ['R2']);
   assert.equal(greedyOut.totalCost, 100000000);
   assert.equal(greedyOut.totalCapacity, 100000001);
+
+  // Equal ratio tie (exact 0.25 CU/INR for both): preserves deterministic input order
+  const tiedInputs = [
+    { id: 'TIE-1', monthlyCost: 400, capacity: 100 },
+    { id: 'TIE-2', monthlyCost: 400, capacity: 100 },
+  ];
+  const tieSnapshot = JSON.stringify(tiedInputs);
+  const tiedFirst = runGreedy(400, tiedInputs);
+  const tiedReversed = runGreedy(400, [tiedInputs[1], tiedInputs[0]]);
+  assert.deepEqual(tiedFirst.selectedResourceIds, ['TIE-1']);
+  assert.deepEqual(tiedReversed.selectedResourceIds, ['TIE-2']);
+  assert.equal(JSON.stringify(tiedInputs), tieSnapshot);
 });
 
 test('8. Brute Force and DP exact resource limits (+1 boundary) and O(2^n) API skip behavior', async () => {
@@ -371,12 +386,15 @@ test('8. Brute Force and DP exact resource limits (+1 boundary) and O(2^n) API s
     })
   );
 
+  // Exact Brute Force cap n=20 runs directly; n=21 throws ValidationError
+  const resources20 = resources21.slice(0, DEFAULT_MAX_BRUTE_FORCE_RESOURCES);
+  const directBf20 = runBruteForce(10, resources20);
+  assert.equal(directBf20.totalCapacity, 25);
   assert.throws(() => runBruteForce(20, resources21), ValidationError);
 
   const srv = await startTestServer();
   try {
-    // Exact Brute Force cap n=20 runs Brute Force
-    const resources20 = resources21.slice(0, DEFAULT_MAX_BRUTE_FORCE_RESOURCES);
+    // Exact Brute Force cap n=20 runs Brute Force via API
     const res20 = await fetch(`${srv.baseUrl}/api/optimize`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -701,14 +719,22 @@ test('13. loadLocalEnv loads missing keys from .env without overriding existing 
   }
 });
 
-test('14. Direct runKnapsackDP boundary/custom maxCells, benchmark maxRepetitions+1, and invalid runAllOptimizations args', async () => {
-  // Direct runKnapsackDP() budget and custom maxCells limits
+test('14. Direct runner/algorithm boundaries, maxCells, swapped args, 415 optimize, and benchmark repetition cap', async () => {
+  // Direct runKnapsackDP() budget, default DEFAULT_MAX_DP_CELLS (6,000,000), and custom maxCells limits
   assert.equal(runKnapsackDP(DEFAULT_MAX_BUDGET, []).totalCapacity, 0);
   assert.throws(() => runKnapsackDP(DEFAULT_MAX_BUDGET + 1, []), ValidationError);
   assert.throws(
     () => runKnapsackDP(2_000_000, [{ id: 'R1', monthlyCost: 5, capacity: 10 }]),
     ValidationError
   );
+
+  const fiveNodes = Array.from({ length: 5 }, (_, i) => ({
+    id: `DP-${i + 1}`,
+    monthlyCost: 200_000,
+    capacity: 10 + i,
+  }));
+  assert.equal(runKnapsackDP(999_999, fiveNodes).totalCapacity, 50);
+  assert.throws(() => runKnapsackDP(1_000_000, fiveNodes), ValidationError);
 
   // Exact custom cell boundary: (2 + 1) * (9 + 1) = 30 passes; budget 10 -> 33 > 30 throws
   const twoNodes = [
@@ -718,24 +744,59 @@ test('14. Direct runKnapsackDP boundary/custom maxCells, benchmark maxRepetition
   assert.equal(runKnapsackDP(9, twoNodes, { maxCells: 30 }).totalCapacity, 5);
   assert.throws(() => runKnapsackDP(10, twoNodes, { maxCells: 30 }), ValidationError);
 
-  // Direct runAllOptimizations() invalid argument handling (including swapped args)
+  // Direct runner & raw algorithm invalid / swapped argument handling and input immutability
+  const immutableSnap = JSON.stringify(twoNodes);
   assert.throws(() => runAllOptimizations(twoNodes, 10), ValidationError);
+  assert.throws(() => runGreedy(twoNodes, 10), ValidationError);
+  assert.throws(() => runKnapsackDP(twoNodes, 10), ValidationError);
+  assert.throws(() => runBruteForce(twoNodes, 10), ValidationError);
   assert.throws(() => runAllOptimizations(10, 'not-an-array'), ValidationError);
   assert.throws(() => runAllOptimizations(-1, twoNodes), ValidationError);
   assert.throws(() => runAllOptimizations(10.5, twoNodes), ValidationError);
   assert.throws(() => runAllOptimizations(Number.MAX_SAFE_INTEGER + 1, twoNodes), ValidationError);
+  assert.throws(() => rawGreedy(10, twoNodes), /Resources must be an array/);
+  assert.throws(() => rawKnapsack(10, twoNodes), /Resources must be an array/);
+  assert.throws(() => rawBruteForce(10, twoNodes), /Resources must be an array/);
+  assert.equal(rawGreedy(twoNodes, 2).totalCapacity, 5);
+  assert.equal(rawKnapsack(twoNodes, 2).totalCapacity, 5);
+  assert.equal(rawBruteForce(twoNodes, 2).totalCapacity, 5);
+  assert.equal(JSON.stringify(twoNodes), immutableSnap);
 
-  // POST /api/benchmark rejects repetitions above BENCHMARK_LIMITS.maxRepetitions
   const srv = await startTestServer();
   try {
-    const res = await fetch(`${srv.baseUrl}/api/benchmark`, {
+    // POST /api/optimize rejects non-JSON Content-Type with 415 UNSUPPORTED_MEDIA_TYPE
+    const optNonJson = await fetch(`${srv.baseUrl}/api/optimize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain' },
+      body: 'not json',
+    });
+    const optNonJsonData = await optNonJson.json();
+    assert.equal(optNonJson.status, 415);
+    assert.equal(optNonJsonData.error.code, 'UNSUPPORTED_MEDIA_TYPE');
+
+    // POST /api/benchmark allows exact BENCHMARK_LIMITS.maxRepetitions (50) and rejects maxRepetitions + 1 (51)
+    const maxRepRes = await fetch(`${srv.baseUrl}/api/benchmark`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        warmupRuns: 0,
+        repetitions: BENCHMARK_LIMITS.maxRepetitions,
+        resourceCounts: [1],
+        scalingBudget: 10,
+        budgetScalingResourceCount: 1,
+        budgetScalingBudgets: [10],
+      }),
+    });
+    assert.equal(maxRepRes.status, 200);
+
+    const overRepRes = await fetch(`${srv.baseUrl}/api/benchmark`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ repetitions: BENCHMARK_LIMITS.maxRepetitions + 1 }),
     });
-    const data = await res.json();
-    assert.equal(res.status, 400);
-    assert.equal(data.error.code, 'VALIDATION_ERROR');
+    const overRepData = await overRepRes.json();
+    assert.equal(overRepRes.status, 400);
+    assert.equal(overRepData.error.code, 'VALIDATION_ERROR');
   } finally {
     await srv.close();
   }

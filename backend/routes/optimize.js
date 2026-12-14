@@ -13,6 +13,16 @@ const router = express.Router();
  */
 router.post('/', (req, res, next) => {
   try {
+    const contentType = req.headers['content-type'];
+    if (contentType !== undefined && !req.is('application/json')) {
+      return res.status(415).json({
+        error: {
+          code: 'UNSUPPORTED_MEDIA_TYPE',
+          message: 'Content-Type must be application/json when sending a request body.',
+        },
+      });
+    }
+
     const body = req.body;
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       throw new ValidationError('Request body must be a JSON object with budget and resources.');
