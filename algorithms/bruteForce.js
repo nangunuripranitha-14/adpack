@@ -1,20 +1,22 @@
 
 const validateInput = require("./validateInput");
 
-function bruteForce(campaigns, budget) {
-    validateInput(campaigns, budget);
+function bruteForce(resources, budget) {
 
-    let bestRevenue = 0;
+    // Validate the input
+    validateInput(resources, budget);
+
+    let bestCapacity = 0;
     let bestCost = 0;
     let bestSelected = [];
 
-    function findCombinations(index, currentCost, currentRevenue, selected) {
+    function findCombinations(index, currentCost, currentCapacity, selected) {
 
-        // All campaigns have been considered
-        if (index === campaigns.length) {
+        // All resources have been considered
+        if (index === resources.length) {
 
-            if (currentRevenue > bestRevenue) {
-                bestRevenue = currentRevenue;
+            if (currentCapacity > bestCapacity) {
+                bestCapacity = currentCapacity;
                 bestCost = currentCost;
                 bestSelected = [...selected];
             }
@@ -22,24 +24,25 @@ function bruteForce(campaigns, budget) {
             return;
         }
 
-        const campaign = campaigns[index];
+        const resource = resources[index];
 
-        // Option 1: Exclude the campaign
+        // Option 1: Exclude the resource
         findCombinations(
             index + 1,
             currentCost,
-            currentRevenue,
+            currentCapacity,
             selected
         );
 
-        // Option 2: Include the campaign if it fits the budget
-        if (currentCost + campaign.cost <= budget) {
-            selected.push(campaign.id);
+        // Option 2: Include the resource if it fits the budget
+        if (currentCost + resource.monthlyCost <= budget) {
+
+            selected.push(resource.id);
 
             findCombinations(
                 index + 1,
-                currentCost + campaign.cost,
-                currentRevenue + campaign.revenue,
+                currentCost + resource.monthlyCost,
+                currentCapacity + resource.capacity,
                 selected
             );
 
@@ -50,9 +53,9 @@ function bruteForce(campaigns, budget) {
     findCombinations(0, 0, 0, []);
 
     return {
-        selectedCampaigns: bestSelected,
+        selectedResources: bestSelected,
         totalCost: bestCost,
-        totalRevenue: bestRevenue,
+        totalCapacity: bestCapacity,
         unusedBudget: budget - bestCost
     };
 }
