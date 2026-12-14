@@ -1,7 +1,7 @@
 {
-  "name": "adpack-backend",
+  "name": "cloudwise-backend",
   "version": "1.0.0",
-  "description": "AdPack backend API integrating Brute Force, Greedy, and 0/1 Knapsack DP",
+  "description": "CloudWise Smart Cloud Resource Cost Optimizer backend API integrating Brute Force, Greedy, and 0/1 Knapsack DP",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",

@@ -1,27 +1,29 @@
-
 const validateInput = require("./validateInput");
 
+/**
+ * Greedy heuristic baseline for independent optional cloud resources (0/1).
+ * Sorts by exact capacity-to-cost ratio using BigInt cross-multiplication to
+ * avoid floating-point precision loss for large safe integers.
+ * Note: Greedy is O(n log n) and does not guarantee optimal total capacity.
+ */
 function greedy(resources, budget) {
-
-    // Validate the input
     validateInput(resources, budget);
 
-    // Create a copy so the original array is not modified
     const sortedResources = [...resources];
 
-    // Sort resources by capacity-to-cost ratio (highest first)
     sortedResources.sort((a, b) => {
-        return (b.capacity * a.monthlyCost) -
-               (a.capacity * b.monthlyCost);
+        const left = BigInt(b.capacity) * BigInt(a.monthlyCost);
+        const right = BigInt(a.capacity) * BigInt(b.monthlyCost);
+        if (left > right) return 1;
+        if (left < right) return -1;
+        return 0;
     });
 
     let totalCost = 0;
     let totalCapacity = 0;
     const selected = [];
 
-    // Select resources while staying within the budget
     for (const resource of sortedResources) {
-
         if (totalCost + resource.monthlyCost <= budget) {
             selected.push(resource.id);
             totalCost += resource.monthlyCost;

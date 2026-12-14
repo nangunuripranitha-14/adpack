@@ -9,6 +9,9 @@ const path = require('node:path');
 
 const { createApp } = require('../app');
 const { loadLocalEnv } = require('../server');
+const rawBruteForce = require('../../algorithms/bruteForce');
+const rawGreedy = require('../../algorithms/greedy');
+const rawKnapsack = require('../../algorithms/knapsack');
 const {
   runGreedy,
   runKnapsackDP,
@@ -19,12 +22,13 @@ const {
   ValidationError,
   DEFAULT_MAX_BUDGET,
   DEFAULT_MAX_DP_CELLS,
-  DEFAULT_MAX_BRUTE_FORCE_CAMPAIGNS,
+  DEFAULT_MAX_BRUTE_FORCE_RESOURCES,
 } = require('../services/validation');
 const {
   BENCHMARK_LIMITS,
-  generateCampaignDataset,
+  generateResourceDataset,
   benchmarkScenario,
+  runBenchmarkSuite,
 } = require('../benchmarks/benchmark');
 
 async function startTestServer(options = {}) {
@@ -45,11 +49,11 @@ async function startTestServer(options = {}) {
 
 function assertConsistentAlgorithmShape(result, expectedAlgorithm, budget) {
   assert.equal(result.algorithm, expectedAlgorithm);
-  assert.ok(Array.isArray(result.selectedCampaigns));
-  assert.ok(Array.isArray(result.selectedCampaignIds));
-  assert.equal(result.selectedCampaigns.length, result.selectedCampaignIds.length);
+  assert.ok(Array.isArray(result.selectedResources));
+  assert.ok(Array.isArray(result.selectedResourceIds));
+  assert.equal(result.selectedResources.length, result.selectedResourceIds.length);
   assert.equal(typeof result.totalCost, 'number');
-  assert.equal(typeof result.totalRevenue, 'number');
+  assert.equal(typeof result.totalCapacity, 'number');
   assert.equal(typeof result.unusedBudget, 'number');
   assert.equal(result.unusedBudget, result.remainingBudget);
   assert.equal(result.totalCost + result.unusedBudget, budget);
@@ -58,16 +62,18 @@ function assertConsistentAlgorithmShape(result, expectedAlgorithm, budget) {
   assert.equal(typeof result.executionTimeMs, 'number');
   assert.ok(result.executionTimeMs >= 0);
 
-  for (const item of result.selectedCampaigns) {
+  for (const item of result.selectedResources) {
     assert.equal(typeof item.id, 'string');
     assert.equal(typeof item.name, 'string');
-    assert.equal(typeof item.cost, 'number');
-    assert.equal(typeof item.revenue, 'number');
-    assert.equal(typeof item.ratio, 'number');
+    assert.equal(typeof item.provider, 'string');
+    assert.equal(typeof item.category, 'string');
+    assert.equal(typeof item.monthlyCost, 'number');
+    assert.equal(typeof item.capacity, 'number');
+    assert.equal(typeof item.efficiencyRatio, 'number');
   }
 }
 
-test('1. GET /api/health returns server status and algorithm metadata', async () => {
+test('1. GET /api/health returns CloudWise service status and model metadata', async () => {
   const srv = await startTestServer();
   try {
     const res = await fetch(`${srv.baseUrl}/api/health`);
@@ -75,9 +81,14 @@ test('1. GET /api/health returns server status and algorithm metadata', async ()
 
     assert.equal(res.status, 200);
     assert.equal(data.status, 'ok');
-    assert.equal(data.service, 'AdPack Backend API');
+    assert.equal(data.service, 'CloudWise Backend API');
+    assert.equal(data.model, '0/1-knapsack-independent-resources');
+    assert.equal(data.currency, 'INR');
+    assert.equal(data.capacityUnit, 'Capacity Units');
     assert.deepEqual(data.algorithms, ['brute-force', 'greedy', 'dp']);
-    assert.equal(data.bruteForceMaxCampaigns, DEFAULT_MAX_BRUTE_FORCE_CAMPAIGNS);
+    assert.equal(data.bruteForceMaxResources, DEFAULT_MAX_BRUTE_FORCE_RESOURCES);
+    assert.equal(data.dpMaxBudget, DEFAULT_MAX_BUDGET);
+    assert.equal(data.dpMaxCells, DEFAULT_MAX_DP_CELLS);
     assert.equal(typeof data.timestamp, 'string');
     assert.equal(typeof data.uptimeSeconds, 'number');
   } finally {
@@ -85,15 +96,16 @@ test('1. GET /api/health returns server status and algorithm metadata', async ()
   }
 });
 
-test('2. POST /api/optimize solves Assignment Example 2 across all three algorithms', async () => {
+test('2. POST /api/optimize solves CloudWise Small+Large example across all three algorithms', async () => {
   const srv = await startTestServer();
   try {
     const payload = {
-      budget: 10,
-      campaigns: [
-        { id: 'A', name: 'Campaign A', cost: 6, revenue: 10 },
-        { id: 'B', name: 'Campaign B', cost: 5, revenue: 6 },
-        { id: 'C', name: 'Campaign C', cost: 5, revenue: 6 },
+      budget: 25000,
+      currentDeploymentCost: 30000,
+      resources: [
+        { id: 'ec2-small', name: 'EC2 Small', provider: 'AWS', category: 'compute', monthlyCost: 5000, capacity: 10 },
+        { id: 'ec2-medium', name: 'EC2 Medium', provider: 'AWS', category: 'compute', monthlyCost: 10000, capacity: 30 },
+        { id: 'ec2-large', name: 'EC2 Large', provider: 'AWS', category: 'compute', monthlyCost: 20000, capacity: 40 },
       ],
     };
 
@@ -105,38 +117,86 @@ test('2. POST /api/optimize solves Assignment Example 2 across all three algorit
     const data = await res.json();
 
     assert.equal(res.status, 200);
-    assert.equal(data.budget, 10);
-    assert.equal(data.campaignCount, 3);
+    assert.equal(data.budget, 25000);
+    assert.equal(data.currency, 'INR');
+    assert.equal(data.capacityUnit, 'Capacity Units');
+    assert.equal(data.resourceCount, 3);
+    assert.equal(data.currentDeploymentCost, 30000);
     assert.equal(data.bruteForceAvailable, true);
     assert.equal(data.bruteForceMessage, null);
 
-    assertConsistentAlgorithmShape(data.greedy, 'greedy', 10);
-    assertConsistentAlgorithmShape(data.dp, 'dp', 10);
-    assertConsistentAlgorithmShape(data.bruteForce, 'brute-force', 10);
+    assertConsistentAlgorithmShape(data.greedy, 'greedy', 25000);
+    assertConsistentAlgorithmShape(data.dp, 'dp', 25000);
+    assertConsistentAlgorithmShape(data.bruteForce, 'brute-force', 25000);
 
-    assert.deepEqual(data.greedy.selectedCampaignIds, ['A']);
-    assert.equal(data.greedy.totalRevenue, 10);
-    assert.equal(data.greedy.unusedBudget, 4);
+    assert.deepEqual(data.greedy.selectedResourceIds, ['ec2-medium', 'ec2-small']);
+    assert.equal(data.greedy.totalCost, 15000);
+    assert.equal(data.greedy.totalCapacity, 40);
+    assert.equal(data.greedy.unusedBudget, 10000);
+    assert.equal(data.greedy.budgetUtilization, 60);
+    assert.equal(data.greedy.estimatedSavings, 15000);
 
-    assert.deepEqual(data.dp.selectedCampaignIds, ['B', 'C']);
-    assert.equal(data.dp.totalRevenue, 12);
+    assert.deepEqual(data.dp.selectedResourceIds, ['ec2-small', 'ec2-large']);
+    assert.equal(data.dp.totalCost, 25000);
+    assert.equal(data.dp.totalCapacity, 50);
     assert.equal(data.dp.unusedBudget, 0);
+    assert.equal(data.dp.budgetUtilization, 100);
+    assert.equal(data.dp.estimatedSavings, 5000);
 
-    assert.deepEqual(data.bruteForce.selectedCampaignIds, ['B', 'C']);
-    assert.equal(data.bruteForce.totalRevenue, 12);
+    assert.deepEqual(data.bruteForce.selectedResourceIds, ['ec2-small', 'ec2-large']);
+    assert.equal(data.bruteForce.totalCapacity, 50);
 
-    assert.equal(data.comparison.revenueDifference, 2);
-    assert.equal(data.comparison.percentageImprovement, 20);
-    assert.equal(data.comparison.bruteForceRevenueDifference, 0);
+    assert.equal(data.comparison.capacityDifference, 10);
+    assert.equal(data.comparison.percentageImprovement, 25);
+    assert.equal(data.comparison.greedyShortfallPercentage, 20);
+    assert.equal(data.comparison.bruteForceCapacityDifference, 0);
+    assert.equal(data.comparison.estimatedSavings.dp, 5000);
+    assert.equal(data.comparison.estimatedSavings.greedy, 15000);
   } finally {
     await srv.close();
   }
 });
 
-test('3 & 4. POST /api/optimize rejects invalid request bodies, malformed JSON, and missing fields', async () => {
+test('3. Estimated savings handles omitted baseline (null) and negative savings (cost increase)', async () => {
   const srv = await startTestServer();
   try {
-    for (const body of [{}, { budget: 10 }, { campaigns: [] }, []]) {
+    const baseResource = [{ id: 'R1', monthlyCost: 8000, capacity: 25 }];
+
+    const noBaselineRes = await fetch(`${srv.baseUrl}/api/optimize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ budget: 10000, resources: baseResource }),
+    });
+    const noBaseline = await noBaselineRes.json();
+    assert.equal(noBaselineRes.status, 200);
+    assert.equal(noBaseline.currentDeploymentCost, null);
+    assert.equal(noBaseline.dp.unusedBudget, 2000);
+    assert.equal(noBaseline.dp.estimatedSavings, null);
+    assert.equal(noBaseline.comparison.estimatedSavings.dp, null);
+
+    const increaseRes = await fetch(`${srv.baseUrl}/api/optimize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        budget: 10000,
+        currentDeploymentCost: 5000,
+        resources: baseResource,
+      }),
+    });
+    const increaseData = await increaseRes.json();
+    assert.equal(increaseRes.status, 200);
+    assert.equal(increaseData.dp.totalCost, 8000);
+    assert.equal(increaseData.dp.estimatedSavings, -3000);
+    assert.equal(increaseData.comparison.estimatedSavings.dp, -3000);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('4. POST /api/optimize rejects invalid request bodies, malformed JSON, and missing fields', async () => {
+  const srv = await startTestServer();
+  try {
+    for (const body of [{}, { budget: 100 }, { resources: [] }, []]) {
       const res = await fetch(`${srv.baseUrl}/api/optimize`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -147,7 +207,7 @@ test('3 & 4. POST /api/optimize rejects invalid request bodies, malformed JSON, 
       assert.equal(data.error.code, 'VALIDATION_ERROR');
     }
 
-    for (const rawBody of ['{bad json', JSON.stringify('invalid')]) {
+    for (const rawBody of ['{bad json', 'null', JSON.stringify('invalid')]) {
       const malformed = await fetch(`${srv.baseUrl}/api/optimize`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -162,69 +222,115 @@ test('3 & 4. POST /api/optimize rejects invalid request bodies, malformed JSON, 
   }
 });
 
-test('5 & 6. POST /api/optimize handles empty campaign list and zero budget cleanly', async () => {
+test('5. POST /api/optimize handles empty resources, zero budget, and zero-capacity percentage comparisons safely', async () => {
   const srv = await startTestServer();
   try {
     const emptyRes = await fetch(`${srv.baseUrl}/api/optimize`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ budget: 50, campaigns: [] }),
+      body: JSON.stringify({ budget: 5000, resources: [] }),
     });
     const emptyData = await emptyRes.json();
     assert.equal(emptyRes.status, 200);
-    assert.equal(emptyData.greedy.totalRevenue, 0);
-    assert.equal(emptyData.dp.totalRevenue, 0);
-    assert.equal(emptyData.bruteForce.totalRevenue, 0);
-    assert.equal(emptyData.dp.unusedBudget, 50);
+    assert.equal(emptyData.greedy.totalCapacity, 0);
+    assert.equal(emptyData.dp.totalCapacity, 0);
+    assert.equal(emptyData.bruteForce.totalCapacity, 0);
+    assert.equal(emptyData.dp.unusedBudget, 5000);
     assert.equal(emptyData.comparison.percentageImprovement, null);
+    assert.equal(emptyData.comparison.greedyShortfallPercentage, null);
 
-    const zeroRes = await fetch(`${srv.baseUrl}/api/optimize`, {
+    const zeroBudgetRes = await fetch(`${srv.baseUrl}/api/optimize`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         budget: 0,
-        campaigns: [{ id: 'C1', cost: 5, revenue: 10 }],
+        resources: [{ id: 'R1', monthlyCost: 500, capacity: 10 }],
       }),
     });
-    const zeroData = await zeroRes.json();
-    assert.equal(zeroRes.status, 200);
-    assert.deepEqual(zeroData.greedy.selectedCampaignIds, []);
-    assert.deepEqual(zeroData.dp.selectedCampaignIds, []);
-    assert.deepEqual(zeroData.bruteForce.selectedCampaignIds, []);
-    assert.equal(zeroData.dp.totalRevenue, 0);
+    const zeroData = await zeroBudgetRes.json();
+    assert.equal(zeroBudgetRes.status, 200);
+    assert.deepEqual(zeroData.greedy.selectedResourceIds, []);
+    assert.deepEqual(zeroData.dp.selectedResourceIds, []);
+    assert.deepEqual(zeroData.bruteForce.selectedResourceIds, []);
+    assert.equal(zeroData.dp.totalCapacity, 0);
     assert.equal(zeroData.dp.budgetUtilization, 0);
+    assert.equal(zeroData.comparison.percentageImprovement, null);
+    assert.equal(zeroData.comparison.greedyShortfallPercentage, null);
+
+    const zeroCapRes = await fetch(`${srv.baseUrl}/api/optimize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        budget: 1000,
+        resources: [
+          { id: 'Z1', monthlyCost: 400, capacity: 0 },
+          { id: 'Z2', monthlyCost: 600, capacity: 0 },
+        ],
+      }),
+    });
+    const zeroCap = await zeroCapRes.json();
+    assert.equal(zeroCapRes.status, 200);
+    assert.equal(zeroCap.dp.totalCapacity, 0);
+    assert.equal(zeroCap.greedy.totalCapacity, 0);
+    assert.equal(zeroCap.comparison.percentageImprovement, null);
+    assert.equal(zeroCap.comparison.greedyShortfallPercentage, null);
   } finally {
     await srv.close();
   }
 });
 
-test('7 & 8. Validation rejects duplicate IDs and invalid campaign/budget values', async () => {
+test('6. Validation rejects duplicate IDs, bad metadata strings, unsafe integers, and cumulative overflow', async () => {
   const srv = await startTestServer();
   try {
     const invalidPayloads = [
-      { budget: -1, campaigns: [] },
-      { budget: 5.5, campaigns: [] },
-      { budget: Number.MAX_SAFE_INTEGER + 1, campaigns: [] },
-      { budget: 10, campaigns: [null] },
-      { budget: 10, campaigns: [{ id: '   ', cost: 2, revenue: 3 }] },
-      { budget: 10, campaigns: [{ id: 'A', name: '   ', cost: 2, revenue: 3 }] },
-      { budget: 10, campaigns: [{ id: 'A', cost: 0, revenue: 3 }] },
-      { budget: 10, campaigns: [{ id: 'A', cost: -3, revenue: 3 }] },
-      { budget: 10, campaigns: [{ id: 'A', cost: 2.5, revenue: 3 }] },
-      { budget: 10, campaigns: [{ id: 'A', cost: 2, revenue: -1 }] },
-      { budget: 10, campaigns: [{ id: 'A', cost: 2, revenue: 1.5 }] },
+      { budget: null, resources: [] },
+      { budget: [], resources: [] },
+      { budget: '100', resources: [] },
+      { budget: -1, resources: [] },
+      { budget: 5.5, resources: [] },
+      { budget: Number.MAX_SAFE_INTEGER + 1, resources: [] },
+      { budget: 100, resources: null },
+      { budget: 100, resources: 'bad' },
+      { budget: 100, currentDeploymentCost: -1, resources: [] },
+      { budget: 100, currentDeploymentCost: 10.5, resources: [] },
+      { budget: 100, currentDeploymentCost: '500', resources: [] },
+      { budget: 100, currentDeploymentCost: Number.MAX_SAFE_INTEGER + 1, resources: [] },
+      { budget: 100, resources: [null] },
+      { budget: 100, resources: [[]] },
+      { budget: 100, resources: [{ monthlyCost: 10, capacity: 5 }] },
+      { budget: 100, resources: [{ id: '   ', monthlyCost: 10, capacity: 5 }] },
+      { budget: 100, resources: [{ id: 123, monthlyCost: 10, capacity: 5 }] },
+      { budget: 100, resources: [{ id: 'R1', name: '   ', monthlyCost: 10, capacity: 5 }] },
+      { budget: 100, resources: [{ id: 'R1', provider: '   ', monthlyCost: 10, capacity: 5 }] },
+      { budget: 100, resources: [{ id: 'R1', category: null, monthlyCost: 10, capacity: 5 }] },
+      { budget: 100, resources: [{ id: 'R1', monthlyCost: 0, capacity: 5 }] },
+      { budget: 100, resources: [{ id: 'R1', monthlyCost: -5, capacity: 5 }] },
+      { budget: 100, resources: [{ id: 'R1', monthlyCost: 2.5, capacity: 5 }] },
+      { budget: 100, resources: [{ id: 'R1', monthlyCost: '50', capacity: 5 }] },
+      { budget: 100, resources: [{ id: 'R1', monthlyCost: Number.MAX_SAFE_INTEGER + 1, capacity: 5 }] },
+      { budget: 100, resources: [{ id: 'R1', monthlyCost: 10, capacity: -1 }] },
+      { budget: 100, resources: [{ id: 'R1', monthlyCost: 10, capacity: 1.5 }] },
+      { budget: 100, resources: [{ id: 'R1', monthlyCost: 10, capacity: '5' }] },
+      { budget: 100, resources: [{ id: 'R1', monthlyCost: 10, capacity: Number.MAX_SAFE_INTEGER + 1 }] },
       {
-        budget: 10,
-        campaigns: [
-          { id: 'DUP', cost: 2, revenue: 4 },
-          { id: 'DUP', cost: 3, revenue: 6 },
+        budget: 100,
+        resources: [
+          { id: 'DUP', monthlyCost: 20, capacity: 4 },
+          { id: ' DUP ', monthlyCost: 30, capacity: 6 },
         ],
       },
       {
-        budget: 10,
-        campaigns: [
-          { id: 'MAX1', cost: 1, revenue: Number.MAX_SAFE_INTEGER },
-          { id: 'MAX2', cost: 1, revenue: 1 },
+        budget: 100,
+        resources: [
+          { id: 'CAP1', monthlyCost: 10, capacity: Number.MAX_SAFE_INTEGER },
+          { id: 'CAP2', monthlyCost: 10, capacity: 1 },
+        ],
+      },
+      {
+        budget: 100,
+        resources: [
+          { id: 'COST1', monthlyCost: Number.MAX_SAFE_INTEGER, capacity: 1 },
+          { id: 'COST2', monthlyCost: 1, capacity: 1 },
         ],
       },
     ];
@@ -236,7 +342,7 @@ test('7 & 8. Validation rejects duplicate IDs and invalid campaign/budget values
         body: JSON.stringify(payload),
       });
       const data = await res.json();
-      assert.equal(res.status, 400);
+      assert.equal(res.status, 400, `Expected 400 for payload ${JSON.stringify(payload)}`);
       assert.equal(data.error.code, 'VALIDATION_ERROR');
     }
   } finally {
@@ -244,112 +350,143 @@ test('7 & 8. Validation rejects duplicate IDs and invalid campaign/budget values
   }
 });
 
-test('9. Algorithm runner produces consistent structures and matches DP with Brute Force', () => {
-  const cases = [
-    {
-      budget: 5,
-      campaigns: [
-        { id: 'P', cost: 2, revenue: 3 },
-        { id: 'Q', cost: 3, revenue: 4 },
-        { id: 'R', cost: 4, revenue: 5 },
-      ],
-      expectedOptimal: 7,
-    },
-    {
-      budget: 8,
-      campaigns: [
-        { id: 'M', cost: 3, revenue: 5 },
-        { id: 'N', cost: 4, revenue: 6 },
-        { id: 'O', cost: 5, revenue: 8 },
-      ],
-      expectedOptimal: 13,
-    },
-    {
-      budget: 4,
-      campaigns: [{ id: 'BIG', cost: 10, revenue: 50 }],
-      expectedOptimal: 0,
-    },
+test('7. Greedy uses exact BigInt ratio comparison and deterministic tie breaking', () => {
+  const r1 = { id: 'R1', monthlyCost: 100000001, capacity: 100000002 }; // ratio 1 + 1/100000001
+  const r2 = { id: 'R2', monthlyCost: 100000000, capacity: 100000001 }; // strictly higher ratio 1 + 1/100000000
+
+  // Verify float product loses 1 unit while BigInt resolves strictly
+  assert.equal((r2.capacity * r1.monthlyCost) - (r1.capacity * r2.monthlyCost), 0);
+  assert.equal((BigInt(r2.capacity) * BigInt(r1.monthlyCost)) - (BigInt(r1.capacity) * BigInt(r2.monthlyCost)), 1n);
+
+  const greedyOut = runGreedy(100000001, [r1, r2]);
+  assert.deepEqual(greedyOut.selectedResourceIds, ['R2']);
+  assert.equal(greedyOut.totalCost, 100000000);
+  assert.equal(greedyOut.totalCapacity, 100000001);
+
+  // Equal ratio tie (exact 0.25 CU/INR for both): preserves deterministic input order
+  const tiedInputs = [
+    { id: 'TIE-1', monthlyCost: 400, capacity: 100 },
+    { id: 'TIE-2', monthlyCost: 400, capacity: 100 },
   ];
-
-  for (const c of cases) {
-    const snapshot = JSON.stringify(c.campaigns);
-    const out = runAllOptimizations(c.budget, c.campaigns);
-
-    assertConsistentAlgorithmShape(out.greedy, 'greedy', c.budget);
-    assertConsistentAlgorithmShape(out.dp, 'dp', c.budget);
-    assertConsistentAlgorithmShape(out.bruteForce, 'brute-force', c.budget);
-
-    assert.equal(out.dp.totalRevenue, c.expectedOptimal);
-    assert.equal(out.bruteForce.totalRevenue, out.dp.totalRevenue);
-    assert.equal(out.comparison.bruteForceRevenueDifference, 0);
-    assert.equal(JSON.stringify(c.campaigns), snapshot);
-  }
+  const tieSnapshot = JSON.stringify(tiedInputs);
+  const tiedFirst = runGreedy(400, tiedInputs);
+  const tiedReversed = runGreedy(400, [tiedInputs[1], tiedInputs[0]]);
+  assert.deepEqual(tiedFirst.selectedResourceIds, ['TIE-1']);
+  assert.deepEqual(tiedReversed.selectedResourceIds, ['TIE-2']);
+  assert.equal(JSON.stringify(tiedInputs), tieSnapshot);
 });
 
-test('10. Brute Force rejects direct over-limit calls and API safely skips O(2^n) above limit', async () => {
-  const campaigns21 = Array.from(
-    { length: DEFAULT_MAX_BRUTE_FORCE_CAMPAIGNS + 1 },
+test('8. Brute Force and DP exact resource limits (+1 boundary) and O(2^n) API skip behavior', async () => {
+  const resources21 = Array.from(
+    { length: DEFAULT_MAX_BRUTE_FORCE_RESOURCES + 1 },
     (_, i) => ({
-      id: `CMP-${i + 1}`,
-      name: `Campaign ${i + 1}`,
-      cost: 2,
-      revenue: 5,
+      id: `RES-${i + 1}`,
+      monthlyCost: 2,
+      capacity: 5,
     })
   );
 
-  assert.throws(() => runBruteForce(20, campaigns21), ValidationError);
+  // Exact Brute Force cap n=20 runs directly; n=21 throws ValidationError
+  const resources20 = resources21.slice(0, DEFAULT_MAX_BRUTE_FORCE_RESOURCES);
+  const directBf20 = runBruteForce(10, resources20);
+  assert.equal(directBf20.totalCapacity, 25);
+  assert.throws(() => runBruteForce(20, resources21), ValidationError);
 
   const srv = await startTestServer();
   try {
-    const res = await fetch(`${srv.baseUrl}/api/optimize`, {
+    // Exact Brute Force cap n=20 runs Brute Force via API
+    const res20 = await fetch(`${srv.baseUrl}/api/optimize`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ budget: 20, campaigns: campaigns21 }),
+      body: JSON.stringify({ budget: 10, resources: resources20 }),
     });
-    const data = await res.json();
+    const data20 = await res20.json();
+    assert.equal(res20.status, 200);
+    assert.equal(data20.bruteForceAvailable, true);
+    assert.equal(data20.bruteForce.totalCapacity, 25);
+    assert.equal(data20.dp.totalCapacity, 25);
 
-    assert.equal(res.status, 200);
-    assert.equal(data.bruteForceAvailable, false);
-    assert.equal(data.bruteForce, null);
-    assert.match(data.bruteForceMessage, /O\(2\^n\)/);
-    assert.equal(data.dp.totalRevenue, 50);
-    assert.equal(data.greedy.totalRevenue, 50);
+    // n=21 safely skips Brute Force while running Greedy and DP
+    const res21 = await fetch(`${srv.baseUrl}/api/optimize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ budget: 20, resources: resources21 }),
+    });
+    const data21 = await res21.json();
+    assert.equal(res21.status, 200);
+    assert.equal(data21.bruteForceAvailable, false);
+    assert.equal(data21.bruteForce, null);
+    assert.match(data21.bruteForceMessage, /O\(2\^n\)/);
+    assert.equal(data21.dp.totalCapacity, 50);
+
+    // Exact DEFAULT_MAX_BUDGET (1,000,000) vs +1
+    const maxBudgetRes = await fetch(`${srv.baseUrl}/api/optimize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ budget: DEFAULT_MAX_BUDGET, resources: [] }),
+    });
+    assert.equal(maxBudgetRes.status, 200);
+
+    const overBudgetRes = await fetch(`${srv.baseUrl}/api/optimize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ budget: DEFAULT_MAX_BUDGET + 1, resources: [] }),
+    });
+    assert.equal(overBudgetRes.status, 400);
+
+    // Exact DEFAULT_MAX_DP_CELLS: (5 + 1) * (999,999 + 1) = 6,000,000 vs +1 budget unit (6,000,006)
+    const fiveNodes = Array.from({ length: 5 }, (_, i) => ({
+      id: `DP-${i + 1}`,
+      monthlyCost: 200_000,
+      capacity: 10 + i,
+    }));
+    const exactCellsRes = await fetch(`${srv.baseUrl}/api/optimize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ budget: 999_999, resources: fiveNodes }),
+    });
+    const exactCells = await exactCellsRes.json();
+    assert.equal(exactCellsRes.status, 200);
+    assert.equal(exactCells.dp.totalCapacity, 50);
+
+    const overCellsRes = await fetch(`${srv.baseUrl}/api/optimize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ budget: 1_000_000, resources: fiveNodes }),
+    });
+    assert.equal(overCellsRes.status, 400);
   } finally {
     await srv.close();
   }
 });
 
-test('11. Error handling enforces DP resource limits, 404 routes, and FRONTEND_ORIGIN CORS', async () => {
-  assert.throws(
-    () => runKnapsackDP(2_000_000, [{ id: 'A', cost: 5, revenue: 10 }]),
-    ValidationError
-  );
-
-  const srv = await startTestServer({ frontendOrigin: 'https://adpack-team.vercel.app' });
+test('9. Error handling covers 404 routes, 413 oversized payload, and FRONTEND_ORIGIN CORS', async () => {
+  const srv = await startTestServer({ frontendOrigin: 'https://cloudwise.vercel.app' });
   try {
-    const limitRes = await fetch(`${srv.baseUrl}/api/optimize`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        budget: 2_000_000,
-        campaigns: [{ id: 'A', cost: 5, revenue: 10 }],
-      }),
-    });
-    const limitData = await limitRes.json();
-    assert.equal(limitRes.status, 400);
-    assert.equal(limitData.error.code, 'VALIDATION_ERROR');
-
-    const notFoundRes = await fetch(`${srv.baseUrl}/api/unknown-route`);
+    const notFoundRes = await fetch(`${srv.baseUrl}/api/unknown`);
     const notFoundData = await notFoundRes.json();
     assert.equal(notFoundRes.status, 404);
     assert.equal(notFoundData.error.code, 'NOT_FOUND');
 
+    const oversizedBody = JSON.stringify({
+      budget: 1000,
+      resources: [{ id: 'R1', name: 'x'.repeat(1_200_000), monthlyCost: 100, capacity: 10 }],
+    });
+    const bigRes = await fetch(`${srv.baseUrl}/api/optimize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: oversizedBody,
+    });
+    const bigData = await bigRes.json();
+    assert.equal(bigRes.status, 413);
+    assert.equal(bigData.error.code, 'PAYLOAD_TOO_LARGE');
+
     const allowedCors = await fetch(`${srv.baseUrl}/api/health`, {
-      headers: { Origin: 'https://adpack-team.vercel.app' },
+      headers: { Origin: 'https://cloudwise.vercel.app' },
     });
     assert.equal(
       allowedCors.headers.get('access-control-allow-origin'),
-      'https://adpack-team.vercel.app'
+      'https://cloudwise.vercel.app'
     );
 
     const blockedCors = await fetch(`${srv.baseUrl}/api/health`, {
@@ -361,289 +498,54 @@ test('11. Error handling enforces DP resource limits, 404 routes, and FRONTEND_O
   }
 });
 
-test('12. POST /api/benchmark runs reproducible controlled benchmarks and enforces limits', async () => {
-  const dataset1 = generateCampaignDataset({ count: 10, seed: 20261211 });
-  const dataset2 = generateCampaignDataset({ count: 10, seed: 20261211 });
-  assert.deepEqual(dataset1, dataset2);
-
-  const srv = await startTestServer();
-  try {
-    const res = await fetch(`${srv.baseUrl}/api/benchmark`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        seed: 20261211,
-        warmupRuns: 1,
-        repetitions: 3,
-        campaignCounts: [10, 20],
-        scalingBudget: 500,
-        budgetScalingCampaignCount: 20,
-        budgetScalingBudgets: [250],
-      }),
-    });
-    const data = await res.json();
-
-    assert.equal(res.status, 200);
-    assert.equal(data.metadata.seed, 20261211);
-    assert.equal(data.metadata.bruteForceBenchmarkCap, BENCHMARK_LIMITS.maxBruteForceCampaigns);
-    assert.equal(data.comparisons.length, 4);
-
-    // n=10 runs Brute Force; n=20 safely skips Brute Force in benchmarks
-    const n10 = data.comparisons.find((c) => c.scenarioId === 'campaign-scaling-10');
-    const n20 = data.comparisons.find((c) => c.scenarioId === 'campaign-scaling-20');
-    const ex2 = data.comparisons.find((c) => c.scenarioId === 'assignment-example-2');
-
-    assert.equal(n10.bruteForceSkipped, false);
-    assert.equal(n10.bruteForceRevenue, n10.dpRevenue);
-    assert.equal(n20.bruteForceSkipped, true);
-    assert.equal(n20.bruteForceRevenue, null);
-    assert.equal(ex2.greedyRevenue, 10);
-    assert.equal(ex2.dpRevenue, 12);
-    assert.equal(ex2.bruteForceRevenue, 12);
-
-    const badRes = await fetch(`${srv.baseUrl}/api/benchmark`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ repetitions: BENCHMARK_LIMITS.maxRepetitions + 1 }),
-    });
-    const badData = await badRes.json();
-    assert.equal(badRes.status, 400);
-    assert.equal(badData.error.code, 'VALIDATION_ERROR');
-  } finally {
-    await srv.close();
-  }
-});
-
-test('13. Oversized >1mb JSON payload returns HTTP 413 PAYLOAD_TOO_LARGE', async () => {
-  const srv = await startTestServer();
-  try {
-    const oversizedBody = JSON.stringify({
-      budget: 10,
-      campaigns: [{ id: 'A', name: 'x'.repeat(1_200_000), cost: 5, revenue: 10 }],
-    });
-
-    const res = await fetch(`${srv.baseUrl}/api/optimize`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: oversizedBody,
-    });
-    const data = await res.json();
-
-    assert.equal(res.status, 413);
-    assert.equal(data.error.code, 'PAYLOAD_TOO_LARGE');
-  } finally {
-    await srv.close();
-  }
-});
-
-test('14. POST /api/benchmark supports empty body defaults and rejects non-JSON Content-Type', async () => {
-  const srv = await startTestServer();
-  try {
-    const emptyRes = await fetch(`${srv.baseUrl}/api/benchmark`, {
-      method: 'POST',
-    });
-    const emptyData = await emptyRes.json();
-    assert.equal(emptyRes.status, 200);
-    assert.equal(emptyData.metadata.seed, 20261211);
-    assert.equal(emptyData.comparisons.length, 9);
-
-    const nonJsonRes = await fetch(`${srv.baseUrl}/api/benchmark`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain' },
-      body: 'not json',
-    });
-    const nonJsonData = await nonJsonRes.json();
-    assert.equal(nonJsonRes.status, 415);
-    assert.equal(nonJsonData.error.code, 'UNSUPPORTED_MEDIA_TYPE');
-  } finally {
-    await srv.close();
-  }
-});
-
-test('15. POST /api/benchmark rejects excessive total workload before running algorithms', async () => {
-  const srv = await startTestServer();
-  try {
-    const startNs = process.hrtime.bigint();
-    const res = await fetch(`${srv.baseUrl}/api/benchmark`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        warmupRuns: 10,
-        repetitions: 30,
-        campaignCounts: [100, 100, 100, 100],
-        scalingBudget: 20_000,
-        budgetScalingCampaignCount: 100,
-        budgetScalingBudgets: [20_000, 20_000, 20_000, 20_000],
-      }),
-    });
-    const elapsedMs = Number(process.hrtime.bigint() - startNs) / 1e6;
-    const data = await res.json();
-
-    assert.equal(res.status, 400);
-    assert.equal(data.error.code, 'VALIDATION_ERROR');
-    assert.match(data.error.message, /Total benchmark workload/i);
-    assert.ok(elapsedMs < 200, `Expected immediate pre-execution rejection, took ${elapsedMs}ms`);
-  } finally {
-    await srv.close();
-  }
-});
-
-test('16. Benchmark scenario timing excludes wrapper overhead and preserves deterministic metrics', () => {
-  const campaigns = [
-    { id: 'A', name: 'Campaign A', cost: 6, revenue: 10 },
-    { id: 'B', name: 'Campaign B', cost: 5, revenue: 6 },
-    { id: 'C', name: 'Campaign C', cost: 5, revenue: 6 },
-  ];
-
-  const outcome = benchmarkScenario({
-    scenarioId: 'algo-only-check',
-    category: 'unit',
-    label: 'Example 2',
-    budget: 10,
-    campaigns,
-    warmupRuns: 1,
-    repetitions: 3,
-  });
-
-  assert.equal(outcome.comparison.greedyRevenue, 10);
-  assert.equal(outcome.comparison.dpRevenue, 12);
-  assert.equal(outcome.comparison.bruteForceRevenue, 12);
-  assert.ok(outcome.comparison.greedyTimeMs >= 0);
-  assert.ok(outcome.comparison.dpTimeMs >= 0);
-  assert.ok(outcome.comparison.bruteForceTimeMs >= 0);
-});
-
-test('17. Boundary checks: DP cell/budget limits, Brute Force n=20, zero-revenue, and exhaustive verification', async () => {
-  assert.equal(DEFAULT_MAX_DP_CELLS, 6_000_000);
-  assert.equal(runKnapsackDP(DEFAULT_MAX_BUDGET, []).totalRevenue, 0);
-  assert.throws(() => runKnapsackDP(DEFAULT_MAX_BUDGET + 1, []), ValidationError);
-
-  // Exact cell boundary: (2 + 1) * (9 + 1) = 30
-  assert.equal(
-    runKnapsackDP(9, [{ id: 'A', cost: 1, revenue: 2 }, { id: 'B', cost: 1, revenue: 3 }], { maxCells: 30 }).totalRevenue,
-    5
-  );
-  assert.throws(
-    () => runKnapsackDP(10, [{ id: 'A', cost: 1, revenue: 2 }, { id: 'B', cost: 1, revenue: 3 }], { maxCells: 30 }),
-    ValidationError
-  );
-
-  // Exact Brute Force n=20 boundary in API
-  const campaigns20 = Array.from({ length: DEFAULT_MAX_BRUTE_FORCE_CAMPAIGNS }, (_, i) => ({
-    id: `C${i + 1}`,
-    cost: 2,
-    revenue: 3,
-  }));
-  const srv = await startTestServer();
-  try {
-    const res20 = await fetch(`${srv.baseUrl}/api/optimize`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ budget: 10, campaigns: campaigns20 }),
-    });
-    const data20 = await res20.json();
-    assert.equal(res20.status, 200);
-    assert.equal(data20.bruteForceAvailable, true);
-    assert.equal(data20.bruteForce.totalRevenue, 15);
-    assert.equal(data20.dp.totalRevenue, 15);
-  } finally {
-    await srv.close();
-  }
-
-  // Independent exhaustive 2^n verification across small deterministic edge cases
-  const exhaustiveOptimal = (budget, items) => {
-    let best = 0;
-    for (let mask = 0; mask < 1 << items.length; mask++) {
-      let c = 0;
-      let r = 0;
-      for (let i = 0; i < items.length; i++) {
-        if (mask & (1 << i)) {
-          c += items[i].cost;
-          r += items[i].revenue;
-        }
-      }
-      if (c <= budget && r > best) best = r;
-    }
-    return best;
-  };
-
-  const deterministicCases = [
-    { budget: 5, campaigns: [{ id: 'Z', cost: 2, revenue: 0 }, { id: 'P', cost: 3, revenue: 4 }] },
-    { budget: 7, campaigns: [{ id: 'A', cost: 3, revenue: 5 }, { id: 'B', cost: 4, revenue: 6 }] },
-    { budget: 10, campaigns: [{ id: 'A', cost: 6, revenue: 10 }, { id: 'B', cost: 5, revenue: 6 }, { id: 'C', cost: 5, revenue: 6 }] },
-    { budget: 3, campaigns: [{ id: 'BIG', cost: 5, revenue: 20 }] },
-  ];
-
-  for (const tc of deterministicCases) {
-    const out = runAllOptimizations(tc.budget, tc.campaigns);
-    const expected = exhaustiveOptimal(tc.budget, tc.campaigns);
-    assert.equal(out.dp.totalRevenue, expected);
-    assert.equal(out.bruteForce.totalRevenue, expected);
-    assert.ok(out.greedy.totalCost <= tc.budget);
-  }
-});
-
-test('18. loadLocalEnv loads missing keys from .env without overriding existing env vars', () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'adpack-env-'));
-  const envFile = path.join(tmpDir, '.env');
-  fs.writeFileSync(envFile, 'ADPACK_TEST_NEW=from_file\nADPACK_TEST_EXISTING=from_file\n', 'utf8');
-
-  const prevExisting = process.env.ADPACK_TEST_EXISTING;
-  const prevNew = process.env.ADPACK_TEST_NEW;
-  process.env.ADPACK_TEST_EXISTING = 'from_host';
-  delete process.env.ADPACK_TEST_NEW;
-
-  try {
-    loadLocalEnv(envFile);
-    assert.equal(process.env.ADPACK_TEST_NEW, 'from_file');
-    assert.equal(process.env.ADPACK_TEST_EXISTING, 'from_host');
-  } finally {
-    if (prevExisting === undefined) delete process.env.ADPACK_TEST_EXISTING;
-    else process.env.ADPACK_TEST_EXISTING = prevExisting;
-    if (prevNew === undefined) delete process.env.ADPACK_TEST_NEW;
-    else process.env.ADPACK_TEST_NEW = prevNew;
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
-
-test('19. Zero-greedy percentageImprovement=null and 57-case exhaustive optimality cross-check', () => {
-  const zeroGreedyCases = [
-    { name: 'empty', budget: 100, campaigns: [] },
-    { name: 'zero-budget', budget: 0, campaigns: [{ id: 'X', cost: 1, revenue: 10 }] },
-    { name: 'none-fit', budget: 4, campaigns: [{ id: 'X', cost: 5, revenue: 10 }, { id: 'Y', cost: 6, revenue: 20 }] },
-    { name: 'zero-revenue', budget: 5, campaigns: [{ id: 'Z1', cost: 2, revenue: 0 }, { id: 'Z2', cost: 3, revenue: 0 }] },
-  ];
-
-  for (const tc of zeroGreedyCases) {
-    const out = runAllOptimizations(tc.budget, tc.campaigns);
-    assert.equal(out.greedy.totalRevenue, 0, `${tc.name} greedy revenue`);
-    assert.equal(out.dp.totalRevenue, 0, `${tc.name} dp revenue`);
-    assert.equal(out.comparison.revenueDifference, 0, `${tc.name} revenue difference`);
-    assert.equal(out.comparison.percentageImprovement, null, `${tc.name} percentageImprovement`);
-  }
-
-  const exactExhaustive = (budget, campaigns) => {
-    let bestRev = -1;
-    const n = campaigns.length;
-    for (let mask = 0; mask < 1 << n; mask += 1) {
+test('10. Exhaustive 57-case verification: DP and Brute Force agree on optimal capacity', () => {
+  const exactExhaustive = (budget, resources) => {
+    let bestCap = 0;
+    for (let mask = 0; mask < 1 << resources.length; mask += 1) {
       let cost = 0;
-      let rev = 0;
-      for (let i = 0; i < n; i += 1) {
+      let cap = 0;
+      for (let i = 0; i < resources.length; i += 1) {
         if (mask & (1 << i)) {
-          cost += campaigns[i].cost;
-          rev += campaigns[i].revenue;
+          cost += resources[i].monthlyCost;
+          cap += resources[i].capacity;
         }
       }
-      if (cost <= budget && rev > bestRev) bestRev = rev;
+      if (cost <= budget && cap > bestCap) bestCap = cap;
     }
-    return bestRev;
+    return bestCap;
   };
 
   const cases = [
-    { name: 'Example 1', budget: 5, campaigns: [{ id: 'P', cost: 2, revenue: 3 }, { id: 'Q', cost: 3, revenue: 4 }, { id: 'R', cost: 4, revenue: 5 }] },
-    { name: 'Example 2', budget: 10, campaigns: [{ id: 'A', cost: 6, revenue: 10 }, { id: 'B', cost: 5, revenue: 6 }, { id: 'C', cost: 5, revenue: 6 }] },
-    { name: 'Exercise', budget: 8, campaigns: [{ id: 'M', cost: 3, revenue: 5 }, { id: 'N', cost: 4, revenue: 6 }, { id: 'O', cost: 5, revenue: 8 }] },
-    ...zeroGreedyCases,
+    { name: 'Empty', budget: 100, resources: [] },
+    { name: 'Zero budget', budget: 0, resources: [{ id: 'R1', monthlyCost: 10, capacity: 5 }] },
+    { name: 'Exact match', budget: 50, resources: [{ id: 'R1', monthlyCost: 50, capacity: 12 }] },
+    { name: 'Insufficient budget', budget: 40, resources: [{ id: 'R1', monthlyCost: 50, capacity: 12 }] },
+    {
+      name: 'CloudWise Small+Large',
+      budget: 25000,
+      resources: [
+        { id: 'ec2-small', monthlyCost: 5000, capacity: 10 },
+        { id: 'ec2-medium', monthlyCost: 10000, capacity: 30 },
+        { id: 'ec2-large', monthlyCost: 20000, capacity: 40 },
+      ],
+    },
+    {
+      name: 'Equal capacity tie',
+      budget: 6,
+      resources: [
+        { id: 'R1', monthlyCost: 3, capacity: 10 },
+        { id: 'R2', monthlyCost: 4, capacity: 10 },
+        { id: 'R3', monthlyCost: 3, capacity: 10 },
+      ],
+    },
+    {
+      name: 'Zero capacity items',
+      budget: 10,
+      resources: [
+        { id: 'Z1', monthlyCost: 4, capacity: 0 },
+        { id: 'Z2', monthlyCost: 6, capacity: 0 },
+      ],
+    },
   ];
 
   let seed = 42;
@@ -654,237 +556,247 @@ test('19. Zero-greedy percentageImprovement=null and 57-case exhaustive optimali
 
   for (let t = 0; t < 50; t += 1) {
     const n = 1 + Math.floor(nextRand() * 12);
-    const campaigns = [];
+    const resources = [];
     let sumCost = 0;
     for (let i = 0; i < n; i += 1) {
-      const cost = 1 + Math.floor(nextRand() * 25);
-      const revenue = Math.floor(nextRand() * 60);
-      sumCost += cost;
-      campaigns.push({ id: `C${i}`, name: `N${i}`, cost, revenue });
+      const monthlyCost = 1 + Math.floor(nextRand() * 25);
+      const capacity = Math.floor(nextRand() * 60);
+      sumCost += monthlyCost;
+      resources.push({ id: `R${i}`, name: `Node ${i}`, monthlyCost, capacity });
     }
-    cases.push({ name: `Random#${t}`, budget: Math.floor(nextRand() * (sumCost + 5)), campaigns });
+    cases.push({
+      name: `Random#${t}`,
+      budget: Math.floor(nextRand() * (sumCost + 5)),
+      resources,
+    });
   }
 
   assert.equal(cases.length, 57);
   for (const tc of cases) {
-    const res = runAllOptimizations(tc.budget, tc.campaigns);
-    const optimalRevenue = exactExhaustive(tc.budget, tc.campaigns);
-    assert.equal(res.dp.totalRevenue, optimalRevenue, `${tc.name} DP optimal`);
-    assert.equal(res.bruteForce.totalRevenue, optimalRevenue, `${tc.name} BF optimal`);
-    assert.equal(
-      res.comparison.revenueDifference,
-      res.dp.totalRevenue - res.greedy.totalRevenue,
-      `${tc.name} revenueDifference`
-    );
+    const snapshot = JSON.stringify(tc.resources);
+    const out = runAllOptimizations(tc.budget, tc.resources);
+    const optimalCap = exactExhaustive(tc.budget, tc.resources);
 
-    for (const algo of [res.greedy, res.dp, res.bruteForce]) {
-      const sumCost = algo.selectedCampaigns.reduce((s, c) => s + c.cost, 0);
-      const sumRev = algo.selectedCampaigns.reduce((s, c) => s + c.revenue, 0);
-      const expectedUtil = tc.budget === 0 ? 0 : Number(((sumCost / tc.budget) * 100).toFixed(2));
+    assert.equal(out.dp.totalCapacity, optimalCap, `${tc.name} DP`);
+    assert.equal(out.bruteForce.totalCapacity, optimalCap, `${tc.name} BF`);
+    assert.equal(JSON.stringify(tc.resources), snapshot);
+    assert.equal(out.comparison.capacityDifference, out.dp.totalCapacity - out.greedy.totalCapacity);
+
+    for (const algo of [out.greedy, out.dp, out.bruteForce]) {
+      assertConsistentAlgorithmShape(algo, algo.algorithm, tc.budget);
+      const sumCost = algo.selectedResources.reduce((s, r) => s + r.monthlyCost, 0);
+      const sumCap = algo.selectedResources.reduce((s, r) => s + r.capacity, 0);
       assert.equal(sumCost, algo.totalCost);
-      assert.equal(sumRev, algo.totalRevenue);
-      assert.ok(algo.totalCost <= tc.budget);
-      assert.equal(algo.unusedBudget, tc.budget - algo.totalCost);
-      assert.equal(algo.budgetUtilization, expectedUtil);
-      assert.equal(new Set(algo.selectedCampaignIds).size, algo.selectedCampaigns.length);
+      assert.equal(sumCap, algo.totalCapacity);
+      assert.equal(new Set(algo.selectedResourceIds).size, algo.selectedResources.length);
     }
   }
 });
 
-test('20. Documents Greedy Number cross-multiplication precision boundary and validates argument order', () => {
-  const teamGreedy = require('../../algorithms/greedy');
-  const a = { id: 'A', cost: 100000001, revenue: 100000002 };
-  const b = { id: 'B', cost: 100000000, revenue: 100000001 };
+test('11. POST /api/benchmark runs reproducible CloudWise suites and rejects invalid workloads', async () => {
+  const ds1 = generateResourceDataset({ count: 10, seed: 20261211 });
+  const ds2 = generateResourceDataset({ count: 10, seed: 20261211 });
+  assert.deepEqual(ds1, ds2);
 
-  // Safe integers whose cross-product exceeds Number.MAX_SAFE_INTEGER lose 1 unit in float arithmetic
-  assert.equal(Number.isSafeInteger(a.cost) && Number.isSafeInteger(a.revenue), true);
-  assert.equal(Number.isSafeInteger(b.cost) && Number.isSafeInteger(b.revenue), true);
-  assert.equal((b.revenue * a.cost) - (a.revenue * b.cost), 0);
-  assert.equal((BigInt(b.revenue) * BigInt(a.cost)) - (BigInt(a.revenue) * BigInt(b.cost)), 1n);
-
-  // Confirms unmodified team greedy preserves insertion order on float tie (coordinate BigInt fix with owner)
-  const greedyResult = teamGreedy([a, b], 100000001);
-  assert.deepEqual(greedyResult.selectedCampaigns, ['A']);
-
-  // Confirms swapped (campaigns, budget) args fail fast with ValidationError instead of silently miscomputing
-  assert.throws(() => runAllOptimizations([a, b], 10), ValidationError);
-});
-
-test('21. Backend validation rejects missing fields, null, arrays, strings, negatives, decimals, and unsafe integers', async () => {
   const srv = await startTestServer();
   try {
-    // Top-level JSON literal null is rejected by Express strict JSON parsing with 400 INVALID_JSON
-    const topLevelNullRes = await fetch(`${srv.baseUrl}/api/optimize`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: 'null',
-    });
-    const topLevelNullData = await topLevelNullRes.json();
-    assert.equal(topLevelNullRes.status, 400);
-    assert.equal(topLevelNullData.error.code, 'INVALID_JSON');
+    // Empty body runs default CloudWise benchmark config cleanly
+    const defaultRes = await fetch(`${srv.baseUrl}/api/benchmark`, { method: 'POST' });
+    const defaultData = await defaultRes.json();
+    assert.equal(defaultRes.status, 200);
+    assert.equal(defaultData.metadata.seed, 20261211);
+    assert.equal(defaultData.metadata.currency, 'INR');
+    assert.equal(defaultData.comparisons.length, 9);
 
-    const invalidBodies = [
-      JSON.stringify([]),
-      JSON.stringify({ budget: null, campaigns: [] }),
-      JSON.stringify({ budget: 10, campaigns: null }),
-      JSON.stringify({ budget: [], campaigns: [] }),
-      JSON.stringify({ budget: '10', campaigns: [] }),
-      JSON.stringify({ budget: 10, campaigns: 'abc' }),
-      JSON.stringify({ budget: -1, campaigns: [] }),
-      JSON.stringify({ budget: 5.5, campaigns: [] }),
-      JSON.stringify({ budget: Number.MAX_SAFE_INTEGER + 1, campaigns: [] }),
-      JSON.stringify({ budget: 10, campaigns: [[]] }),
-      JSON.stringify({ budget: 10, campaigns: [null] }),
-      JSON.stringify({ budget: 10, campaigns: [{ cost: 2, revenue: 3 }] }),
-      JSON.stringify({ budget: 10, campaigns: [{ id: 'A', revenue: 3 }] }),
-      JSON.stringify({ budget: 10, campaigns: [{ id: 'A', cost: 2 }] }),
-      JSON.stringify({ budget: 10, campaigns: [{ id: null, cost: 2, revenue: 3 }] }),
-      JSON.stringify({ budget: 10, campaigns: [{ id: [], cost: 2, revenue: 3 }] }),
-      JSON.stringify({ budget: 10, campaigns: [{ id: 'A', name: null, cost: 2, revenue: 3 }] }),
-      JSON.stringify({ budget: 10, campaigns: [{ id: 'A', cost: null, revenue: 3 }] }),
-      JSON.stringify({ budget: 10, campaigns: [{ id: 'A', cost: [], revenue: 3 }] }),
-      JSON.stringify({ budget: 10, campaigns: [{ id: 'A', cost: '5', revenue: 3 }] }),
-      JSON.stringify({ budget: 10, campaigns: [{ id: 'A', cost: 0, revenue: 3 }] }),
-      JSON.stringify({ budget: 10, campaigns: [{ id: 'A', cost: -5, revenue: 3 }] }),
-      JSON.stringify({ budget: 10, campaigns: [{ id: 'A', cost: 2.5, revenue: 3 }] }),
-      JSON.stringify({ budget: 10, campaigns: [{ id: 'A', cost: Number.MAX_SAFE_INTEGER + 1, revenue: 3 }] }),
-      JSON.stringify({ budget: 10, campaigns: [{ id: 'A', cost: 2, revenue: null }] }),
-      JSON.stringify({ budget: 10, campaigns: [{ id: 'A', cost: 2, revenue: [] }] }),
-      JSON.stringify({ budget: 10, campaigns: [{ id: 'A', cost: 2, revenue: '6' }] }),
-      JSON.stringify({ budget: 10, campaigns: [{ id: 'A', cost: 2, revenue: -2 }] }),
-      JSON.stringify({ budget: 10, campaigns: [{ id: 'A', cost: 2, revenue: 3.5 }] }),
-      JSON.stringify({ budget: 10, campaigns: [{ id: 'A', cost: 2, revenue: Number.MAX_SAFE_INTEGER + 1 }] }),
-    ];
+    const exampleRow = defaultData.comparisons.find((c) => c.scenarioId === 'cloudwise-example');
+    assert.equal(exampleRow.greedyCapacity, 40);
+    assert.equal(exampleRow.dpCapacity, 50);
+    assert.equal(exampleRow.bruteForceCapacity, 50);
+    assert.equal(exampleRow.capacityGap, 10);
+    assert.equal(exampleRow.percentageImprovement, 25);
+    assert.equal(exampleRow.greedyShortfallPercentage, 20);
 
-    for (const rawBody of invalidBodies) {
-      const res = await fetch(`${srv.baseUrl}/api/optimize`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: rawBody,
-      });
-      const data = await res.json();
-      assert.equal(res.status, 400, `Expected 400 for body ${rawBody}`);
-      assert.equal(data.error.code, 'VALIDATION_ERROR');
-    }
-  } finally {
-    await srv.close();
-  }
-});
-
-test('22. Exact resource limits and +1 beyond for DP budget/cells and Brute Force optimize/benchmark caps', async () => {
-  const srv = await startTestServer();
-  try {
-    // Exact DEFAULT_MAX_BUDGET (1,000,000) passes with empty campaigns; +1 fails
-    const maxBudgetRes = await fetch(`${srv.baseUrl}/api/optimize`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ budget: DEFAULT_MAX_BUDGET, campaigns: [] }),
-    });
-    assert.equal(maxBudgetRes.status, 200);
-
-    const overBudgetRes = await fetch(`${srv.baseUrl}/api/optimize`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ budget: DEFAULT_MAX_BUDGET + 1, campaigns: [] }),
-    });
-    assert.equal(overBudgetRes.status, 400);
-
-    // Exact DEFAULT_MAX_DP_CELLS: (5 + 1) * (999,999 + 1) = 6,000,000 passes; budget 1,000,000 (6,000,006) fails
-    const fiveCampaigns = Array.from({ length: 5 }, (_, i) => ({
-      id: `DP${i + 1}`,
-      cost: 200_000,
-      revenue: 10 + i,
-    }));
-    const exactCellsRes = await fetch(`${srv.baseUrl}/api/optimize`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ budget: 999_999, campaigns: fiveCampaigns }),
-    });
-    const exactCellsData = await exactCellsRes.json();
-    assert.equal(exactCellsRes.status, 200);
-    assert.equal(exactCellsData.dp.totalRevenue, 50);
-
-    const overCellsRes = await fetch(`${srv.baseUrl}/api/optimize`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ budget: 1_000_000, campaigns: fiveCampaigns }),
-    });
-    assert.equal(overCellsRes.status, 400);
-
-    // Benchmark Brute Force exact boundary: n=15 executes BF; n=16 skips BF
-    const bfCapRes = await fetch(`${srv.baseUrl}/api/benchmark`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        seed: 20261211,
-        warmupRuns: 0,
-        repetitions: 1,
-        campaignCounts: [BENCHMARK_LIMITS.maxBruteForceCampaigns, BENCHMARK_LIMITS.maxBruteForceCampaigns + 1],
-        scalingBudget: 200,
-        budgetScalingCampaignCount: 5,
-        budgetScalingBudgets: [50],
-      }),
-    });
-    const bfCapData = await bfCapRes.json();
-    assert.equal(bfCapRes.status, 200);
-
-    const atCap = bfCapData.comparisons.find(
-      (c) => c.scenarioId === `campaign-scaling-${BENCHMARK_LIMITS.maxBruteForceCampaigns}`
-    );
-    const overCap = bfCapData.comparisons.find(
-      (c) => c.scenarioId === `campaign-scaling-${BENCHMARK_LIMITS.maxBruteForceCampaigns + 1}`
-    );
-    assert.equal(atCap.bruteForceSkipped, false);
-    assert.equal(atCap.bruteForceRevenue, atCap.dpRevenue);
-    assert.equal(overCap.bruteForceSkipped, true);
-    assert.equal(overCap.bruteForceRevenue, null);
-  } finally {
-    await srv.close();
-  }
-});
-
-test('23. Benchmark reproducibility and identical dataset delivery across Greedy, DP, and Brute Force', async () => {
-  const srv = await startTestServer();
-  try {
+    // Identical explicit configs reproduce deterministic outputs and respect BF cap 15 vs 16
     const body = JSON.stringify({
       seed: 987654,
       warmupRuns: 1,
       repetitions: 2,
-      campaignCounts: [8, 12],
-      scalingBudget: 250,
-      budgetScalingCampaignCount: 10,
-      budgetScalingBudgets: [100, 300],
+      resourceCounts: [15, 16],
+      scalingBudget: 1500,
+      budgetScalingResourceCount: 10,
+      budgetScalingBudgets: [1000],
     });
-
-    const [res1, res2] = await Promise.all([
+    const [r1, r2] = await Promise.all([
       fetch(`${srv.baseUrl}/api/benchmark`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }),
       fetch(`${srv.baseUrl}/api/benchmark`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }),
     ]);
-    const [data1, data2] = await Promise.all([res1.json(), res2.json()]);
-
-    assert.equal(res1.status, 200);
-    assert.equal(res2.status, 200);
+    const [d1, d2] = await Promise.all([r1.json(), r2.json()]);
+    assert.equal(r1.status, 200);
+    assert.equal(r2.status, 200);
 
     const stripTiming = (rows) =>
-      rows.map(({ greedyTimeMs, dpTimeMs, bruteForceTimeMs, ...deterministic }) => deterministic);
+      rows.map(({ greedyTimeMs, dpTimeMs, bruteForceTimeMs, ...rest }) => rest);
+    assert.deepEqual(stripTiming(d1.comparisons), stripTiming(d2.comparisons));
 
-    assert.deepEqual(stripTiming(data1.comparisons), stripTiming(data2.comparisons));
+    const atCap = d1.comparisons.find((c) => c.scenarioId === 'resource-scaling-15');
+    const overCap = d1.comparisons.find((c) => c.scenarioId === 'resource-scaling-16');
+    assert.equal(atCap.bruteForceSkipped, false);
+    assert.equal(atCap.bruteForceCapacity, atCap.dpCapacity);
+    assert.equal(overCap.bruteForceSkipped, true);
+    assert.equal(overCap.bruteForceCapacity, null);
 
-    // Verify all algorithms evaluated identical dataset contents without mutating source dataset
-    const dataset = generateCampaignDataset({ count: 10, seed: 987654 });
-    const snapshot = JSON.stringify(dataset);
-    const scenarioOutcome = benchmarkScenario({
-      scenarioId: 'identical-dataset-check',
-      category: 'unit',
-      label: 'Identical input verification',
-      budget: 250,
-      campaigns: dataset,
-      warmupRuns: 0,
-      repetitions: 2,
+    // Non-JSON Content-Type rejected with 415
+    const nonJsonRes = await fetch(`${srv.baseUrl}/api/benchmark`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain' },
+      body: 'not json',
     });
-    assert.equal(JSON.stringify(dataset), snapshot);
-    assert.equal(scenarioOutcome.comparison.dpRevenue, scenarioOutcome.comparison.bruteForceRevenue);
-    assert.equal(scenarioOutcome.records.every((r) => r.campaignCount === 10 && r.budget === 250), true);
+    assert.equal(nonJsonRes.status, 415);
+
+    // Excessive aggregate workload rejected immediately before execution
+    const startNs = process.hrtime.bigint();
+    const heavyRes = await fetch(`${srv.baseUrl}/api/benchmark`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        warmupRuns: 10,
+        repetitions: 30,
+        resourceCounts: [100, 100, 100, 100],
+        scalingBudget: 20_000,
+        budgetScalingResourceCount: 100,
+        budgetScalingBudgets: [20_000, 20_000, 20_000, 20_000],
+      }),
+    });
+    const elapsedMs = Number(process.hrtime.bigint() - startNs) / 1e6;
+    const heavyData = await heavyRes.json();
+    assert.equal(heavyRes.status, 400);
+    assert.equal(heavyData.error.code, 'VALIDATION_ERROR');
+    assert.match(heavyData.error.message, /Total benchmark workload/i);
+    assert.ok(elapsedMs < 200);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('12. Benchmark scenario preserves unmutated input datasets across all algorithms', () => {
+  const resources = generateResourceDataset({ count: 10, seed: 12345 });
+  const snapshot = JSON.stringify(resources);
+  const outcome = benchmarkScenario({
+    scenarioId: 'snapshot-check',
+    category: 'unit',
+    label: 'Unmutated dataset check',
+    budget: 3000,
+    resources,
+    warmupRuns: 1,
+    repetitions: 2,
+  });
+  assert.equal(JSON.stringify(resources), snapshot);
+  assert.equal(outcome.comparison.dpCapacity, outcome.comparison.bruteForceCapacity);
+  assert.equal(outcome.records.every((r) => r.resourceCount === 10 && r.budget === 3000), true);
+  assert.ok(runBenchmarkSuite({ warmupRuns: 0, repetitions: 1, resourceCounts: [5], budgetScalingBudgets: [500] }).comparisons.length === 3);
+});
+
+test('13. loadLocalEnv loads missing keys from .env without overriding existing env vars', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cloudwise-env-'));
+  const envFile = path.join(tmpDir, '.env');
+  fs.writeFileSync(envFile, 'CW_TEST_NEW=from_file\nCW_TEST_EXISTING=from_file\n', 'utf8');
+
+  const prevExisting = process.env.CW_TEST_EXISTING;
+  const prevNew = process.env.CW_TEST_NEW;
+  process.env.CW_TEST_EXISTING = 'from_host';
+  delete process.env.CW_TEST_NEW;
+
+  try {
+    loadLocalEnv(envFile);
+    assert.equal(process.env.CW_TEST_NEW, 'from_file');
+    assert.equal(process.env.CW_TEST_EXISTING, 'from_host');
+  } finally {
+    if (prevExisting === undefined) delete process.env.CW_TEST_EXISTING;
+    else process.env.CW_TEST_EXISTING = prevExisting;
+    if (prevNew === undefined) delete process.env.CW_TEST_NEW;
+    else process.env.CW_TEST_NEW = prevNew;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('14. Direct runner/algorithm boundaries, maxCells, swapped args, 415 optimize, and benchmark repetition cap', async () => {
+  // Direct runKnapsackDP() budget, default DEFAULT_MAX_DP_CELLS (6,000,000), and custom maxCells limits
+  assert.equal(runKnapsackDP(DEFAULT_MAX_BUDGET, []).totalCapacity, 0);
+  assert.throws(() => runKnapsackDP(DEFAULT_MAX_BUDGET + 1, []), ValidationError);
+  assert.throws(
+    () => runKnapsackDP(2_000_000, [{ id: 'R1', monthlyCost: 5, capacity: 10 }]),
+    ValidationError
+  );
+
+  const fiveNodes = Array.from({ length: 5 }, (_, i) => ({
+    id: `DP-${i + 1}`,
+    monthlyCost: 200_000,
+    capacity: 10 + i,
+  }));
+  assert.equal(runKnapsackDP(999_999, fiveNodes).totalCapacity, 50);
+  assert.throws(() => runKnapsackDP(1_000_000, fiveNodes), ValidationError);
+
+  // Exact custom cell boundary: (2 + 1) * (9 + 1) = 30 passes; budget 10 -> 33 > 30 throws
+  const twoNodes = [
+    { id: 'R1', monthlyCost: 1, capacity: 2 },
+    { id: 'R2', monthlyCost: 1, capacity: 3 },
+  ];
+  assert.equal(runKnapsackDP(9, twoNodes, { maxCells: 30 }).totalCapacity, 5);
+  assert.throws(() => runKnapsackDP(10, twoNodes, { maxCells: 30 }), ValidationError);
+
+  // Direct runner & raw algorithm invalid / swapped argument handling and input immutability
+  const immutableSnap = JSON.stringify(twoNodes);
+  assert.throws(() => runAllOptimizations(twoNodes, 10), ValidationError);
+  assert.throws(() => runGreedy(twoNodes, 10), ValidationError);
+  assert.throws(() => runKnapsackDP(twoNodes, 10), ValidationError);
+  assert.throws(() => runBruteForce(twoNodes, 10), ValidationError);
+  assert.throws(() => runAllOptimizations(10, 'not-an-array'), ValidationError);
+  assert.throws(() => runAllOptimizations(-1, twoNodes), ValidationError);
+  assert.throws(() => runAllOptimizations(10.5, twoNodes), ValidationError);
+  assert.throws(() => runAllOptimizations(Number.MAX_SAFE_INTEGER + 1, twoNodes), ValidationError);
+  assert.throws(() => rawGreedy(10, twoNodes), /Resources must be an array/);
+  assert.throws(() => rawKnapsack(10, twoNodes), /Resources must be an array/);
+  assert.throws(() => rawBruteForce(10, twoNodes), /Resources must be an array/);
+  assert.equal(rawGreedy(twoNodes, 2).totalCapacity, 5);
+  assert.equal(rawKnapsack(twoNodes, 2).totalCapacity, 5);
+  assert.equal(rawBruteForce(twoNodes, 2).totalCapacity, 5);
+  assert.equal(JSON.stringify(twoNodes), immutableSnap);
+
+  const srv = await startTestServer();
+  try {
+    // POST /api/optimize rejects non-JSON Content-Type with 415 UNSUPPORTED_MEDIA_TYPE
+    const optNonJson = await fetch(`${srv.baseUrl}/api/optimize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain' },
+      body: 'not json',
+    });
+    const optNonJsonData = await optNonJson.json();
+    assert.equal(optNonJson.status, 415);
+    assert.equal(optNonJsonData.error.code, 'UNSUPPORTED_MEDIA_TYPE');
+
+    // POST /api/benchmark allows exact BENCHMARK_LIMITS.maxRepetitions (50) and rejects maxRepetitions + 1 (51)
+    const maxRepRes = await fetch(`${srv.baseUrl}/api/benchmark`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        warmupRuns: 0,
+        repetitions: BENCHMARK_LIMITS.maxRepetitions,
+        resourceCounts: [1],
+        scalingBudget: 10,
+        budgetScalingResourceCount: 1,
+        budgetScalingBudgets: [10],
+      }),
+    });
+    assert.equal(maxRepRes.status, 200);
+
+    const overRepRes = await fetch(`${srv.baseUrl}/api/benchmark`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ repetitions: BENCHMARK_LIMITS.maxRepetitions + 1 }),
+    });
+    const overRepData = await overRepRes.json();
+    assert.equal(overRepRes.status, 400);
+    assert.equal(overRepData.error.code, 'VALIDATION_ERROR');
   } finally {
     await srv.close();
   }

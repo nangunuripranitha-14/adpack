@@ -13,6 +13,10 @@ frontend/dist/
 .env.local
 .env.*.local
 
+# Generated benchmark artifacts
+backend/benchmarks/results.json
+backend/benchmarks/results.csv
+
 # Logs and temporary files
 npm-debug.log*
 *.log

@@ -8,7 +8,7 @@ const router = express.Router();
 
 /**
  * POST /api/benchmark
- * Runs controlled, seeded benchmarks on the team algorithms within safe bounds.
+ * Runs controlled, seeded benchmarks on the CloudWise algorithms within safe bounds.
  * Accepts an empty body for default configuration or an application/json body.
  */
 router.post('/', (req, res, next) => {
