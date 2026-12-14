@@ -1,37 +1,38 @@
 
 const validateInput = require("./validateInput");
 
-function greedy(campaigns, budget) {
+function greedy(resources, budget) {
 
     // Validate the input
-    validateInput(campaigns, budget);
+    validateInput(resources, budget);
 
     // Create a copy so the original array is not modified
-    const sortedCampaigns = [...campaigns];
+    const sortedResources = [...resources];
 
-    // Sort campaigns by revenue-to-cost ratio (highest first)
-    sortedCampaigns.sort((a, b) => {
-        return (b.revenue * a.cost) - (a.revenue * b.cost);
+    // Sort resources by capacity-to-cost ratio (highest first)
+    sortedResources.sort((a, b) => {
+        return (b.capacity * a.monthlyCost) -
+               (a.capacity * b.monthlyCost);
     });
 
     let totalCost = 0;
-    let totalRevenue = 0;
+    let totalCapacity = 0;
     const selected = [];
 
-    // Select campaigns while staying within the budget
-    for (const campaign of sortedCampaigns) {
+    // Select resources while staying within the budget
+    for (const resource of sortedResources) {
 
-        if (totalCost + campaign.cost <= budget) {
-            selected.push(campaign.id);
-            totalCost += campaign.cost;
-            totalRevenue += campaign.revenue;
+        if (totalCost + resource.monthlyCost <= budget) {
+            selected.push(resource.id);
+            totalCost += resource.monthlyCost;
+            totalCapacity += resource.capacity;
         }
     }
 
     return {
-        selectedCampaigns: selected,
+        selectedResources: selected,
         totalCost,
-        totalRevenue,
+        totalCapacity,
         unusedBudget: budget - totalCost
     };
 }
