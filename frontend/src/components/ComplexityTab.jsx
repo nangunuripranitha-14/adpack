@@ -4,39 +4,42 @@ export default function ComplexityTab() {
   return (
     <div className="tab-content">
       <section className="panel">
-        <h2>Algorithm Complexity &amp; CloudWise Model Trade-offs</h2>
+        <h2 id="complexity-table-heading">Algorithm Complexity &amp; CloudWise Model Trade-offs</h2>
         <p className="muted-text">
           Engineering reference for why 0/1 Knapsack Dynamic Programming outperforms Greedy on indivisible optional cloud resources, and how execution time and memory scale.
         </p>
 
-        <div className="table-wrap">
+        <div tabIndex={0} role="region" aria-labelledby="complexity-table-heading" className="table-wrap">
           <table className="data-table">
+            <caption className="visually-hidden">
+              Time complexity, space complexity, optimality, and trade-offs for Greedy, 0/1 Knapsack DP, and Brute Force
+            </caption>
             <thead>
               <tr>
-                <th>Approach</th>
-                <th>Time Complexity</th>
-                <th>Space Complexity</th>
-                <th>Optimality</th>
-                <th>Trade-off</th>
+                <th scope="col">Approach</th>
+                <th scope="col">Time Complexity</th>
+                <th scope="col">Space Complexity</th>
+                <th scope="col">Optimality</th>
+                <th scope="col">Trade-off</th>
               </tr>
             </thead>
             <tbody>
               <tr>
-                <td><strong>Greedy (Capacity / Cost Ratio)</strong></td>
+                <th scope="row">Greedy (Capacity / Cost Ratio)</th>
                 <td className="mono">O(n log n)</td>
                 <td className="mono">O(n)</td>
                 <td>Not guaranteed</td>
                 <td>Fast sorting heuristic using exact BigInt ratio comparison, but can leave budget unused on indivisible cloud nodes.</td>
               </tr>
               <tr>
-                <td><strong>0/1 Knapsack DP</strong></td>
+                <th scope="row">0/1 Knapsack DP</th>
                 <td className="mono">O(n · B)</td>
                 <td className="mono">O(n · B)</td>
                 <td>Always optimal (exact)</td>
                 <td>Pseudo-polynomial in integer monthly budget B (INR); guarded at B &le; ₹1,000,000 and 6,000,000 DP cells in the API.</td>
               </tr>
               <tr>
-                <td><strong>Brute Force</strong></td>
+                <th scope="row">Brute Force</th>
                 <td className="mono">O(2&#x207F;)</td>
                 <td className="mono">O(n) recursion</td>
                 <td>Always optimal (exact)</td>
@@ -44,6 +47,30 @@ export default function ComplexityTab() {
               </tr>
             </tbody>
           </table>
+        </div>
+      </section>
+
+      <section className="panel">
+        <h2>Practical Interpretation: Choosing an Algorithm</h2>
+        <div className="complexity-guide-grid">
+          <article className="guide-card">
+            <h3>Greedy Heuristic</h3>
+            <p className="muted-text">
+              Best for instant prioritization when approximate capacity is acceptable. Deterministic exact <code>BigInt</code> cross-multiplication breaks ratio ties without floating-point drift, but greedy commitment skips combinations that fill remaining INR budget better.
+            </p>
+          </article>
+          <article className="guide-card guide-card-accent">
+            <h3>0/1 Knapsack DP</h3>
+            <p className="muted-text">
+              Default optimal solver for CloudWise when monthly budget <code>B</code> and <code>(n + 1) × (B + 1)</code> cells fit API safety limits. Reconstructs the exact maximum-capacity subset under indivisible 0/1 constraints.
+            </p>
+          </article>
+          <article className="guide-card">
+            <h3>Brute Force Baseline</h3>
+            <p className="muted-text">
+              Enumerates all <code>2&#x207F;</code> subsets to independently verify DP optimality on small portfolios. Automatically skipped above <code>n = 20</code> in optimization requests and above <code>n = 15</code> in repeated benchmarks.
+            </p>
+          </article>
         </div>
       </section>
 

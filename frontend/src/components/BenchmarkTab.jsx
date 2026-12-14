@@ -318,6 +318,7 @@ export default function BenchmarkTab({
               type="text"
               className="input-control"
               value={resourceCountsText}
+              disabled={loading}
               onChange={(e) => {
                 setLocalError('');
                 setResourceCountsText(e.target.value);
@@ -334,6 +335,7 @@ export default function BenchmarkTab({
               step="1"
               className="input-control"
               value={scalingBudget}
+              disabled={loading}
               onChange={(e) => {
                 setLocalError('');
                 setScalingBudget(e.target.value);
@@ -347,6 +349,7 @@ export default function BenchmarkTab({
               type="text"
               className="input-control"
               value={budgetsText}
+              disabled={loading}
               onChange={(e) => {
                 setLocalError('');
                 setBudgetsText(e.target.value);
@@ -360,12 +363,46 @@ export default function BenchmarkTab({
           </div>
         </form>
 
+        <div className="benchmark-methodology">
+          <strong>What this benchmark measures:</strong> Identical seeded datasets (<code>mulberry32</code>, default seed <code>20261211</code>) run <strong>5 warm-ups</strong> (excluded) plus <strong>15 repetitions</strong> per scenario using <code>process.hrtime.bigint()</code> around algorithm execution only, reporting median runtime in milliseconds. Brute Force runs only when <code>n &le; 15</code>.
+        </div>
+
+        {loading && (
+          <div className="loading-row benchmark-loading">
+            <progress aria-label="Running benchmark suite" />
+            <span className="muted-text">
+              Executing seeded resource-count scaling, budget scaling, and EC2 counterexample scenarios...
+            </span>
+          </div>
+        )}
+
         {displayError && (
-          <div className="error-banner" role="alert">
-            <strong>Error:</strong> {displayError}
+          <div className="error-banner error-banner-flex" role="alert">
+            <div>
+              <strong>Error:</strong> {displayError}
+            </div>
+            {!localError && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={handleRun}
+                disabled={loading}
+              >
+                Retry
+              </button>
+            )}
           </div>
         )}
       </section>
+
+      {!benchmarkData && !loading && !displayError && (
+        <section className="panel empty-benchmark-state">
+          <h2>Ready to Run Reproducible Benchmarks</h2>
+          <p className="muted-text">
+            Adjust resource counts or INR budget scaling values above and click <strong>Run Benchmark Suite</strong> to compare Greedy heuristic runtime, O(n·B) DP scaling, and exact Brute Force verification.
+          </p>
+        </section>
+      )}
 
       {benchmarkData && (
         <>
@@ -386,7 +423,7 @@ export default function BenchmarkTab({
               <div className="banner-stat">
                 <span className="banner-label">Seed / Repetitions</span>
                 <span className="banner-value">
-                  {benchmarkData.metadata.seed} / {benchmarkData.metadata.repetitions}x
+                  {benchmarkData.metadata.seed} / {benchmarkData.metadata.repetitions}x (median)
                 </span>
               </div>
               <div className="banner-stat">
@@ -405,29 +442,37 @@ export default function BenchmarkTab({
           </section>
 
           <section className="panel">
-            <h2>Scenario Results Table</h2>
+            <h2 id="benchmark-table-heading">Scenario Results Table</h2>
             <p className="muted-text benchmark-footnote">
               Runtime measurements depend on host hardware and runtime environment; DP runtime grows linearly with integer budget B (<code>O(n·B)</code>).
             </p>
-            <div className="table-wrap">
+            <div
+              tabIndex={0}
+              role="region"
+              aria-labelledby="benchmark-table-heading"
+              className="table-wrap sticky-table-wrap"
+            >
               <table className="data-table">
+                <caption className="visually-hidden">
+                  Benchmark scenario comparison of Greedy, 0/1 Knapsack DP, and Brute Force capacity and median execution times
+                </caption>
                 <thead>
                   <tr>
-                    <th>Scenario</th>
-                    <th>n</th>
-                    <th>Budget (₹)</th>
-                    <th>Greedy Cap</th>
-                    <th>DP Cap</th>
-                    <th>Capacity Gap</th>
-                    <th>Greedy Time</th>
-                    <th>DP Time</th>
-                    <th>Brute Force Time</th>
+                    <th scope="col">Scenario</th>
+                    <th scope="col">n</th>
+                    <th scope="col">Budget (₹)</th>
+                    <th scope="col">Greedy Cap</th>
+                    <th scope="col">DP Cap</th>
+                    <th scope="col">Capacity Gap</th>
+                    <th scope="col">Greedy Time</th>
+                    <th scope="col">DP Time</th>
+                    <th scope="col">Brute Force Time</th>
                   </tr>
                 </thead>
                 <tbody>
                   {comparisons.map((row) => (
                     <tr key={row.scenarioId}>
-                      <td>{row.label}</td>
+                      <th scope="row">{row.label}</th>
                       <td className="mono">{row.resourceCount}</td>
                       <td className="mono">{formatCurrencyINR(row.budget)}</td>
                       <td className="mono">{row.greedyCapacity} CU</td>

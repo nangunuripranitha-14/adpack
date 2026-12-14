@@ -145,6 +145,30 @@ export function validateOptimizationForm(budget, resources, currentDeploymentCos
 }
 
 /**
+ * Builds a canonical input signature covering budget, baseline spend, and all
+ * resource fields (excluding internal UI row keys) to detect when previously
+ * computed optimization results no longer reflect current form inputs.
+ */
+export function buildOptimizationSignature(budget, currentDeploymentCost, resources) {
+  const safeResources = Array.isArray(resources)
+    ? resources.map((r) => ({
+        id: String(r?.id ?? '').trim(),
+        name: String(r?.name ?? '').trim(),
+        provider: String(r?.provider ?? '').trim(),
+        category: String(r?.category ?? '').trim(),
+        monthlyCost: String(r?.monthlyCost ?? '').trim(),
+        capacity: String(r?.capacity ?? '').trim(),
+      }))
+    : [];
+
+  return JSON.stringify({
+    budget: String(budget ?? '').trim(),
+    currentDeploymentCost: String(currentDeploymentCost ?? '').trim(),
+    resources: safeResources,
+  });
+}
+
+/**
  * Client-side mirror of backend/benchmarks/benchmark.js BENCHMARK_LIMITS and
  * backend/services/validation.js DP safety limits.
  */

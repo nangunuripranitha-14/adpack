@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   BENCHMARK_LIMITS,
+  buildOptimizationSignature,
   parseStrictSafeInteger,
   validateBenchmarkForm,
   validateOptimizationForm,
@@ -184,4 +185,57 @@ test('validateBenchmarkForm accepts valid defaults and enforces backend benchmar
   });
   assert.equal(excessiveWorkload.ok, false);
   assert.match(excessiveWorkload.error, /safety limit of 50000000/);
+});
+
+test('buildOptimizationSignature detects preset switches and input changes while ignoring internal row keys', () => {
+  const baseResources = [
+    {
+      _uid: 'row-1',
+      id: 'ec2-small',
+      name: 'EC2 Small Node',
+      provider: 'AWS',
+      category: 'compute',
+      monthlyCost: 5000,
+      capacity: 10,
+    },
+    {
+      _uid: 'row-2',
+      id: 'ec2-large',
+      name: 'EC2 Large Node',
+      provider: 'AWS',
+      category: 'compute',
+      monthlyCost: 20000,
+      capacity: 40,
+    },
+  ];
+
+  const baseSig = buildOptimizationSignature('25000', '28000', baseResources);
+  const rekeyedSig = buildOptimizationSignature(
+    25000,
+    28000,
+    baseResources.map((r, i) => ({ ...r, _uid: `row-rekey-${i}` }))
+  );
+  assert.equal(rekeyedSig, baseSig);
+
+  // Changing budget, baseline spend, resource field, adding, or removing invalidates signature
+  assert.notEqual(buildOptimizationSignature('26000', '28000', baseResources), baseSig);
+  assert.notEqual(buildOptimizationSignature('25000', '', baseResources), baseSig);
+  assert.notEqual(
+    buildOptimizationSignature('25000', '28000', [
+      { ...baseResources[0], capacity: 12 },
+      baseResources[1],
+    ]),
+    baseSig
+  );
+  assert.notEqual(
+    buildOptimizationSignature('25000', '28000', [baseResources[0]]),
+    baseSig
+  );
+  // Preset switch yields a distinct signature
+  assert.notEqual(
+    buildOptimizationSignature('12000', '10000', [
+      { id: 'api-node', name: 'API Gateway Node', provider: 'AWS', category: 'network', monthlyCost: 4000, capacity: 16 },
+    ]),
+    baseSig
+  );
 });

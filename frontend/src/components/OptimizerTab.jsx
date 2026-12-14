@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   formatCurrencyINR,
   formatEstimatedSavings,
@@ -25,8 +25,10 @@ function ResourceEfficiencyChart({ resources, result }) {
   const greedyIds = new Set(result?.greedy?.selectedResourceIds || []);
 
   const parsed = resources.map((r) => {
-    const monthlyCost = Math.max(0, Number(r.monthlyCost) || 0);
-    const capacity = Math.max(0, Number(r.capacity) || 0);
+    const rawCost = Number(r.monthlyCost);
+    const rawCap = Number(r.capacity);
+    const monthlyCost = Number.isFinite(rawCost) && rawCost > 0 ? rawCost : 0;
+    const capacity = Number.isFinite(rawCap) && rawCap > 0 ? rawCap : 0;
     const ratio = monthlyCost > 0 ? capacity / monthlyCost : 0;
     const inDp = dpIds.has(r.id);
     const inGreedy = greedyIds.has(r.id);
@@ -350,6 +352,124 @@ function BudgetUtilizationChart({ result }) {
   );
 }
 
+function AlgorithmComparisonTable({ result, isStale = false, loading }) {
+  return (
+    <div className={`bento-card ${result && isStale ? 'is-stale' : ''}`}>
+      <div className="bento-card-head">
+        <div>
+          <h3 id="algo-compare-heading">Algorithm Comparison</h3>
+          <span className="card-sub">
+            {result && isStale
+              ? 'Outdated results from previous inputs — click Optimize to recalculate'
+              : 'Side-by-side allocation, cost, capacity, utilization, and execution time'}
+          </span>
+        </div>
+        {result && isStale && <span className="stale-pill">Outdated</span>}
+      </div>
+
+      {loading && (
+        <div className="loading-row">
+          <progress aria-label="Running optimization algorithms" />
+          <span className="muted-text">Running optimization across algorithms...</span>
+        </div>
+      )}
+
+      {!result ? (
+        <p className="muted-text">
+          Run optimization to compare 0/1 Knapsack DP, Greedy Heuristic, and Brute Force side by side.
+        </p>
+      ) : (
+        <div
+          tabIndex={0}
+          role="region"
+          aria-labelledby="algo-compare-heading"
+          className="table-wrap sticky-table-wrap"
+        >
+          <table className="data-table compare-table">
+            <caption className="visually-hidden">
+              Comparison of 0/1 Knapsack DP, Greedy Heuristic, and Brute Force optimization metrics
+            </caption>
+            <thead>
+              <tr>
+                <th scope="col">Algorithm</th>
+                <th scope="col">Status</th>
+                <th scope="col">Selected</th>
+                <th scope="col">Monthly Cost</th>
+                <th scope="col">Capacity</th>
+                <th scope="col">Unused Budget</th>
+                <th scope="col">Utilization</th>
+                <th scope="col">Time</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr className="compare-row-optimal">
+                <th scope="row">0/1 Knapsack DP</th>
+                <td><span className="status-tag tag-optimal">Optimal</span></td>
+                <td className="mono">{result.dp.selectedResources.length}</td>
+                <td className="mono">{formatCurrencyINR(result.dp.totalCost)}</td>
+                <td className="mono strong">{result.dp.totalCapacity} CU</td>
+                <td className="mono">{formatCurrencyINR(result.dp.unusedBudget)}</td>
+                <td className="mono">{result.dp.budgetUtilization}%</td>
+                <td className="mono">{result.dp.executionTimeMs} ms</td>
+              </tr>
+              <tr>
+                <th scope="row">Greedy Heuristic</th>
+                <td><span className="status-tag tag-heuristic">Heuristic</span></td>
+                <td className="mono">{result.greedy.selectedResources.length}</td>
+                <td className="mono">{formatCurrencyINR(result.greedy.totalCost)}</td>
+                <td className="mono">{result.greedy.totalCapacity} CU</td>
+                <td className="mono">{formatCurrencyINR(result.greedy.unusedBudget)}</td>
+                <td className="mono">{result.greedy.budgetUtilization}%</td>
+                <td className="mono">{result.greedy.executionTimeMs} ms</td>
+              </tr>
+              <tr>
+                <th scope="row">Brute Force</th>
+                <td>
+                  {result.bruteForceAvailable && result.bruteForce ? (
+                    <span className="status-tag tag-exact">Exact Check</span>
+                  ) : (
+                    <span className="status-tag tag-skipped">Skipped (n &gt; 20)</span>
+                  )}
+                </td>
+                <td className="mono">
+                  {result.bruteForceAvailable && result.bruteForce
+                    ? result.bruteForce.selectedResources.length
+                    : '—'}
+                </td>
+                <td className="mono">
+                  {result.bruteForceAvailable && result.bruteForce
+                    ? formatCurrencyINR(result.bruteForce.totalCost)
+                    : '—'}
+                </td>
+                <td className="mono">
+                  {result.bruteForceAvailable && result.bruteForce
+                    ? `${result.bruteForce.totalCapacity} CU`
+                    : '—'}
+                </td>
+                <td className="mono">
+                  {result.bruteForceAvailable && result.bruteForce
+                    ? formatCurrencyINR(result.bruteForce.unusedBudget)
+                    : '—'}
+                </td>
+                <td className="mono">
+                  {result.bruteForceAvailable && result.bruteForce
+                    ? `${result.bruteForce.budgetUtilization}%`
+                    : '—'}
+                </td>
+                <td className="mono">
+                  {result.bruteForceAvailable && result.bruteForce
+                    ? `${result.bruteForce.executionTimeMs} ms`
+                    : 'Skipped'}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function OptimizerTab({
   budget,
   setBudget,
@@ -359,11 +479,20 @@ export default function OptimizerTab({
   setResources,
   attachRowKeys,
   result,
+  isResultStale = false,
   loading,
   error,
   onOptimize,
 }) {
+  const [activePresetKey, setActivePresetKey] = useState(PRESETS[0].key);
+
+  const activePreset = PRESETS.find((p) => p.key === activePresetKey) || null;
+  const hasFreshResult = Boolean(result) && !isResultStale;
+  const dpSelectedSet = new Set(hasFreshResult ? result.dp?.selectedResourceIds || [] : []);
+  const greedySelectedSet = new Set(hasFreshResult ? result.greedy?.selectedResourceIds || [] : []);
+
   const applyPreset = (preset) => {
+    setActivePresetKey(preset.key);
     setBudget(String(preset.budget));
     setCurrentDeploymentCost(
       preset.currentDeploymentCost !== undefined && preset.currentDeploymentCost !== null
@@ -374,6 +503,7 @@ export default function OptimizerTab({
   };
 
   const applyRandom = (count) => {
+    setActivePresetKey(null);
     const pack = generateRandomResources(count);
     setBudget(String(pack.budget));
     setCurrentDeploymentCost('');
@@ -381,7 +511,12 @@ export default function OptimizerTab({
   };
 
   const addResource = () => {
-    const nextNum = resources.length + 1;
+    setActivePresetKey(null);
+    const usedIds = new Set(resources.map((r) => String(r.id || '').trim()));
+    let nextNum = resources.length + 1;
+    while (usedIds.has(`res-${nextNum}`)) {
+      nextNum += 1;
+    }
     setResources([
       ...resources,
       ...attachRowKeys([
@@ -398,12 +533,14 @@ export default function OptimizerTab({
   };
 
   const updateResource = (index, field, value) => {
+    setActivePresetKey(null);
     setResources(
       resources.map((r, idx) => (idx === index ? { ...r, [field]: value } : r))
     );
   };
 
   const removeResource = (index) => {
+    setActivePresetKey(null);
     setResources(resources.filter((_, idx) => idx !== index));
   };
 
@@ -415,9 +552,84 @@ export default function OptimizerTab({
   const savingsInfo = result
     ? formatEstimatedSavings(result.dp.estimatedSavings)
     : null;
+  const parsedBudgetValid =
+    budget !== '' && Number.isFinite(Number(budget)) && Number(budget) >= 0;
+  const budgetCardDisplay = parsedBudgetValid
+    ? formatCurrencyINR(Number(budget))
+    : '₹0';
 
   return (
-    <div className="bento-grid">
+    <div className="optimizer-stack">
+      <section className="kpi-strip" aria-label="Optimization KPI overview">
+        <div className="kpi-card">
+          <span className="kpi-card-label">Monthly Budget</span>
+          <strong className="kpi-card-value">{budgetCardDisplay}</strong>
+          <span className="kpi-card-sub">{resources.length} optional resources configured</span>
+        </div>
+        <div className={`kpi-card ${result && isResultStale ? 'is-stale' : ''}`}>
+          <span className="kpi-card-label">
+            DP Recommended Cost {result && isResultStale ? '(Outdated)' : ''}
+          </span>
+          <strong className="kpi-card-value">
+            {result ? formatCurrencyINR(result.dp.totalCost) : '—'}
+          </strong>
+          <span className="kpi-card-sub">
+            {result
+              ? isResultStale
+                ? `Previous run (${result.dp.budgetUtilization}% utilized)`
+                : `${result.dp.budgetUtilization}% of budget utilized`
+              : loading
+              ? 'Calculating...'
+              : 'Run optimization'}
+          </span>
+        </div>
+        <div className={`kpi-card kpi-card-emphasis ${result && isResultStale ? 'is-stale' : ''}`}>
+          <span className="kpi-card-label">
+            Optimal Capacity Units {result && isResultStale ? '(Outdated)' : ''}
+          </span>
+          <strong className="kpi-card-value">
+            {result ? `${result.dp.totalCapacity} CU` : '—'}
+          </strong>
+          <span className="kpi-card-sub">
+            {result
+              ? isResultStale
+                ? 'Inputs changed — recalculate to update'
+                : `${result.dp.selectedResources.length} of ${result.resourceCount} selected (${formatImprovementPercent(result.comparison.percentageImprovement, { prefix: '+', suffix: 'vs Greedy' })})`
+              : loading
+              ? 'Evaluating combinations...'
+              : 'User-defined capacity'}
+          </span>
+        </div>
+        <div className={`kpi-card ${result && isResultStale ? 'is-stale' : ''}`}>
+          <span className="kpi-card-label">
+            Unused Budget {result && isResultStale ? '(Outdated)' : ''}
+          </span>
+          <strong className="kpi-card-value">
+            {result ? formatCurrencyINR(result.dp.unusedBudget) : '—'}
+          </strong>
+          <span className="kpi-card-sub">
+            {result ? 'Unallocated INR (not savings)' : 'Available after allocation'}
+          </span>
+        </div>
+      </section>
+
+      {result && isResultStale && (
+        <div className="stale-banner" role="status" data-stale-notice="true">
+          <span>
+            <strong>Results outdated:</strong> Inputs or preset selection changed since the last optimization run. Click <strong>Optimize Cloud Resources</strong> to compute allocations for your current inputs.
+          </span>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={onOptimize}
+            disabled={loading}
+          >
+            {loading ? 'Optimizing...' : 'Recalculate'}
+          </button>
+        </div>
+      )}
+
+      <div className="bento-grid">
       {/* LEFT COLUMN: Budget & Independent Optional Resources */}
       <section className="bento-col-left bento-card">
         <div className="bento-card-head">
@@ -431,7 +643,9 @@ export default function OptimizerTab({
           <div className="hero-number">
             {result
               ? `${result.dp.totalCapacity} CU`
-              : formatCurrencyINR(budget !== '' ? Number(budget) : 0)}
+              : budget !== '' && Number.isFinite(Number(budget))
+              ? formatCurrencyINR(Number(budget))
+              : '₹0'}
             <span className="hero-unit">
               {result ? 'DP Capacity Units' : 'Monthly Budget'}
             </span>
@@ -441,7 +655,9 @@ export default function OptimizerTab({
               Spend:{' '}
               {result
                 ? `${formatCurrencyINR(result.dp.totalCost)} / ${formatCurrencyINR(result.budget)}`
-                : formatCurrencyINR(budget !== '' ? Number(budget) : 0)}
+                : budget !== '' && Number.isFinite(Number(budget))
+                ? formatCurrencyINR(Number(budget))
+                : '₹0'}
             </span>
             <span className="accent-green">
               {result
@@ -459,8 +675,9 @@ export default function OptimizerTab({
             <button
               key={preset.key}
               type="button"
-              className="btn btn-secondary btn-sm"
+              className={`btn btn-sm ${activePresetKey === preset.key ? 'btn-primary' : 'btn-secondary'}`}
               title={preset.description}
+              aria-pressed={activePresetKey === preset.key}
               onClick={() => applyPreset(preset)}
             >
               {preset.label}
@@ -476,6 +693,12 @@ export default function OptimizerTab({
             Random 30
           </button>
         </div>
+
+        {activePreset && (
+          <p className="preset-active-note">
+            <strong>{activePreset.label}:</strong> {activePreset.description}
+          </p>
+        )}
 
         <p className="muted-text preset-disclaimer">
           Presets use <strong>illustrative sample INR pricing</strong> and user-defined integer Capacity Units (independent 0/1 optional resources).
@@ -493,7 +716,10 @@ export default function OptimizerTab({
               step="1"
               className="input-control budget-input"
               value={budget}
-              onChange={(e) => setBudget(e.target.value)}
+              onChange={(e) => {
+                setActivePresetKey(null);
+                setBudget(e.target.value);
+              }}
             />
           </div>
 
@@ -509,30 +735,71 @@ export default function OptimizerTab({
               placeholder="Optional"
               className="input-control budget-input"
               value={currentDeploymentCost}
-              onChange={(e) => setCurrentDeploymentCost(e.target.value)}
+              onChange={(e) => {
+                setActivePresetKey(null);
+                setCurrentDeploymentCost(e.target.value);
+              }}
             />
           </div>
 
-          <div className="campaign-list-header">
+          <div className="resource-list-header">
             <span>Resources ({resources.length})</span>
             <div className="mini-actions">
               <button type="button" className="btn btn-secondary btn-sm" onClick={addResource}>
                 + Add
               </button>
-              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setResources([])}>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => {
+                  setActivePresetKey(null);
+                  setResources([]);
+                }}
+              >
                 Clear
               </button>
             </div>
           </div>
 
-          <div className="campaign-scroll">
+          <div className="resource-scroll">
             {resources.length === 0 ? (
               <p className="muted-text empty-pad">
-                No resources. Add one or pick an illustrative preset above.
+                No resources configured. Add one or choose an illustrative preset above.
               </p>
             ) : (
-              resources.map((r, index) => (
-                <div key={r._uid || index} className="campaign-row-card">
+              resources.map((r, index) => {
+                const costNum = Number(r.monthlyCost);
+                const capNum = Number(r.capacity);
+                const ratioDisplay =
+                  r.monthlyCost !== '' &&
+                  r.capacity !== '' &&
+                  Number.isFinite(costNum) &&
+                  Number.isFinite(capNum) &&
+                  costNum > 0 &&
+                  capNum >= 0
+                    ? ((capNum / costNum) * 1000).toFixed(2)
+                    : '—';
+
+                const trimmedId = typeof r.id === 'string' ? r.id.trim() : '';
+                const inDp = hasFreshResult && trimmedId && dpSelectedSet.has(trimmedId);
+                const inGreedy = hasFreshResult && trimmedId && greedySelectedSet.has(trimmedId);
+                const rowStateClass = inDp
+                  ? 'is-dp-selected'
+                  : inGreedy
+                  ? 'is-greedy-only'
+                  : '';
+                const statusLabel = !hasFreshResult
+                  ? null
+                  : inDp && inGreedy
+                  ? { text: 'DP + Greedy', cls: 'pill-dp' }
+                  : inDp
+                  ? { text: 'Selected (DP)', cls: 'pill-dp' }
+                  : inGreedy
+                  ? { text: 'Greedy Only', cls: 'pill-greedy' }
+                  : { text: 'Unselected', cls: 'pill-unselected' };
+
+                return (
+                <div key={r._uid || index} className={`resource-row-card ${rowStateClass}`}>
                   <div className="row-top">
                     <input
                       type="text"
@@ -552,7 +819,7 @@ export default function OptimizerTab({
                     />
                     <button
                       type="button"
-                      className="btn btn-danger-outline btn-sm"
+                      className="btn btn-danger-outline btn-sm btn-icon-del"
                       onClick={() => removeResource(index)}
                       title="Delete resource"
                       aria-label={`Delete resource ${r.id || index + 1}`}
@@ -560,6 +827,14 @@ export default function OptimizerTab({
                       &times;
                     </button>
                   </div>
+
+                  {statusLabel && (
+                    <div className="row-status-line">
+                      <span className={`resource-status-pill ${statusLabel.cls}`}>
+                        {statusLabel.text}
+                      </span>
+                    </div>
+                  )}
 
                   <div className="row-meta">
                     <label>
@@ -613,21 +888,28 @@ export default function OptimizerTab({
                     </label>
                     <div className="ratio-chip">
                       <span>CU / ₹1k</span>
-                      <strong>
-                        {Number(r.monthlyCost) > 0
-                          ? ((Number(r.capacity) / Number(r.monthlyCost)) * 1000).toFixed(2)
-                          : '—'}
-                      </strong>
+                      <strong>{ratioDisplay}</strong>
                     </div>
                   </div>
                 </div>
-              ))
+                );
+              })
             )}
           </div>
 
           {error && (
-            <div className="error-banner" role="alert">
-              <strong>Validation / API Error:</strong> {error}
+            <div className="error-banner error-banner-flex" role="alert">
+              <div>
+                <strong>Validation / API Error:</strong> {error}
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={onOptimize}
+                disabled={loading}
+              >
+                Retry
+              </button>
             </div>
           )}
 
@@ -637,25 +919,36 @@ export default function OptimizerTab({
         </form>
       </section>
 
-      {/* CENTER COLUMN: Scatter Plot + Capacity & Utilization Charts */}
+      {/* CENTER COLUMN: Scatter Plot + Capacity/Utilization Charts + 3-Algo Table */}
       <section className="bento-col-center">
-        <ResourceEfficiencyChart resources={resources} result={result} />
+        <ResourceEfficiencyChart resources={resources} result={hasFreshResult ? result : null} />
 
         <div className="center-bottom-grid">
           <CapacityComparisonChart result={result} />
           <BudgetUtilizationChart result={result} />
         </div>
+
+        <AlgorithmComparisonTable result={result} isStale={isResultStale} loading={loading} />
       </section>
 
       {/* RIGHT COLUMN: Executive Summary & Selected Resources */}
-      <aside className="bento-col-right">
-        <div className="bento-card">
+      <aside className="bento-col-right" aria-label="Optimization summary">
+        <div className={`bento-card ${result && isResultStale ? 'is-stale' : ''}`}>
           <div className="bento-card-head">
             <div>
               <h3>Executive Summary</h3>
-              <span className="card-sub">0/1 Knapsack DP vs. Greedy Baseline</span>
+              <span className="card-sub">
+                {result && isResultStale
+                  ? 'Previous run — recalculate for current inputs'
+                  : '0/1 Knapsack DP vs. Greedy Baseline'}
+              </span>
             </div>
-            {result && <span className="optimal-pill">Optimal</span>}
+            {result &&
+              (isResultStale ? (
+                <span className="stale-pill">Outdated</span>
+              ) : (
+                <span className="optimal-pill">Optimal</span>
+              ))}
           </div>
 
           {!result ? (
@@ -753,17 +1046,20 @@ export default function OptimizerTab({
               )}
             </div>
 
-            <div className="bento-card">
+              <div className="bento-card">
               <div className="bento-card-head">
                 <h3>Brute Force Verification</h3>
                 {result.bruteForceAvailable && result.bruteForce ? (
                   <span className="timing-pill">{result.bruteForce.executionTimeMs} ms</span>
-                ) : null}
+                ) : (
+                  <span className="status-tag tag-skipped">Skipped</span>
+                )}
               </div>
               {result.bruteForceAvailable && result.bruteForce ? (
                 <p className="muted-text">
                   Exact optimum verified: <strong>{result.bruteForce.totalCapacity} CU</strong> at{' '}
-                  <strong>{formatCurrencyINR(result.bruteForce.totalCost)}</strong> (diff:{' '}
+                  <strong>{formatCurrencyINR(result.bruteForce.totalCost)}</strong> (unused:{' '}
+                  {formatCurrencyINR(result.bruteForce.unusedBudget)}, diff:{' '}
                   {result.comparison.bruteForceCapacityDifference} CU).
                 </p>
               ) : (
@@ -773,6 +1069,7 @@ export default function OptimizerTab({
           </>
         )}
       </aside>
+      </div>
     </div>
   );
 }

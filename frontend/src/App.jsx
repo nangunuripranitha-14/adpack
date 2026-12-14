@@ -2,7 +2,10 @@ import React, { useEffect, useState } from 'react';
 import { fetchHealth, runBenchmark, runOptimize } from './api';
 import { formatCurrencyINR } from './formatters';
 import { PRESETS } from './presets';
-import { validateOptimizationForm } from './validation';
+import {
+  buildOptimizationSignature,
+  validateOptimizationForm,
+} from './validation';
 import OptimizerTab from './components/OptimizerTab';
 import BenchmarkTab from './components/BenchmarkTab';
 import ComplexityTab from './components/ComplexityTab';
@@ -29,12 +32,24 @@ export default function App() {
     attachRowKeys(defaultPreset.resources)
   );
   const [optResult, setOptResult] = useState(null);
+  const [lastOptimizedSignature, setLastOptimizedSignature] = useState(null);
   const [optLoading, setOptLoading] = useState(false);
   const [optError, setOptError] = useState('');
 
   const [benchmarkData, setBenchmarkData] = useState(null);
   const [benchLoading, setBenchLoading] = useState(false);
   const [benchError, setBenchError] = useState('');
+
+  const checkHealth = () => {
+    setHealth((prev) => (prev.status === 'checking' ? prev : { status: 'checking' }));
+    return fetchHealth()
+      .then((data) => {
+        setHealth({ status: 'online', data });
+      })
+      .catch(() => {
+        setHealth({ status: 'offline' });
+      });
+  };
 
   useEffect(() => {
     let active = true;
@@ -51,6 +66,11 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const initialSig = buildOptimizationSignature(
+      defaultPreset.budget,
+      defaultPreset.currentDeploymentCost,
+      defaultPreset.resources
+    );
     const initial = validateOptimizationForm(
       defaultPreset.budget,
       defaultPreset.resources,
@@ -59,13 +79,21 @@ export default function App() {
     if (!initial.ok) return;
 
     runOptimize(initial.budget, initial.resources, initial.currentDeploymentCost)
-      .then((data) => setOptResult(data))
+      .then((data) => {
+        setOptResult(data);
+        setLastOptimizedSignature(initialSig);
+      })
       .catch(() => {});
   }, []);
 
   const handleOptimize = async () => {
     setOptError('');
 
+    const submittedSig = buildOptimizationSignature(
+      budget,
+      currentDeploymentCost,
+      resources
+    );
     const validation = validateOptimizationForm(
       budget,
       resources,
@@ -84,6 +112,7 @@ export default function App() {
         validation.currentDeploymentCost
       );
       setOptResult(data);
+      setLastOptimizedSignature(submittedSig);
     } catch (err) {
       setOptError(err.message || 'Optimization failed.');
     } finally {
@@ -106,22 +135,35 @@ export default function App() {
 
   const handleRecoverFromError = () => {
     setOptResult(null);
+    setLastOptimizedSignature(null);
     setOptError('');
     setBenchmarkData(null);
     setBenchError('');
     setActiveTab('optimizer');
   };
 
+  const currentOptSignature = buildOptimizationSignature(
+    budget,
+    currentDeploymentCost,
+    resources
+  );
+  const isResultStale =
+    Boolean(optResult) && lastOptimizedSignature !== currentOptSignature;
+
   return (
     <div className="dash-shell">
-      <aside className="icon-rail" aria-label="Primary navigation">
+      <a href="#main-content" className="skip-link visually-hidden">
+        Skip to content
+      </a>
+
+      <aside className="icon-rail" aria-label="Primary">
         <div className="rail-logo" title="CloudWise">
           <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
             <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" />
           </svg>
         </div>
 
-        <nav className="rail-nav" aria-label="Dashboard sections">
+        <nav className="rail-nav" aria-label="Sections">
           <button
             type="button"
             className={`rail-btn ${activeTab === 'optimizer' ? 'active' : ''}`}
@@ -214,18 +256,28 @@ export default function App() {
               </button>
             </nav>
 
-            <div className={`health-pill ${health.status}`}>
-              <span className="status-dot" />
+            <div className={`health-pill ${health.status}`} role="status" aria-live="polite">
+              <span className="status-dot" aria-hidden="true" />
               {health.status === 'online'
                 ? `API Online (BF ≤ ${health.data?.bruteForceMaxResources ?? 20})`
                 : health.status === 'checking'
                 ? 'Checking API...'
                 : 'API Offline'}
+              {health.status === 'offline' && (
+                <button
+                  type="button"
+                  className="health-retry-btn"
+                  onClick={checkHealth}
+                  aria-label="Retry API health check"
+                >
+                  Retry
+                </button>
+              )}
             </div>
           </div>
         </header>
 
-        <main className="dash-content">
+        <main id="main-content" className="dash-content" tabIndex={-1}>
           <ErrorBoundary onReset={handleRecoverFromError}>
             {activeTab === 'optimizer' && (
               <OptimizerTab
@@ -237,6 +289,7 @@ export default function App() {
                 setResources={setResources}
                 attachRowKeys={attachRowKeys}
                 result={optResult}
+                isResultStale={isResultStale}
                 loading={optLoading}
                 error={optError}
                 onOptimize={handleOptimize}
