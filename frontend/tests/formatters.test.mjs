@@ -11,6 +11,13 @@ test('formatCurrencyINR formats zero, positive, negative, and missing values in 
   assert.equal(formatCurrencyINR(25000), '₹25,000');
   assert.equal(formatCurrencyINR(-3000), '-₹3,000');
   assert.equal(formatCurrencyINR(null), 'N/A');
+  assert.equal(formatCurrencyINR(undefined), 'N/A');
+  assert.equal(formatCurrencyINR(''), 'N/A');
+  assert.equal(formatCurrencyINR(Number.NaN), 'N/A');
+  assert.equal(formatCurrencyINR(Number.POSITIVE_INFINITY), 'N/A');
+  assert.equal(formatCurrencyINR(Number.NEGATIVE_INFINITY), 'N/A');
+  assert.equal(formatCurrencyINR('abc'), 'N/A');
+  assert.equal(formatCurrencyINR(true), 'N/A');
 });
 
 test('formatImprovementPercent returns N/A when greedy capacity is zero (null/undefined/NaN)', () => {

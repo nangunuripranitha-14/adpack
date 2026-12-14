@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { fetchHealth, runBenchmark, runOptimize } from './api';
 import { formatCurrencyINR } from './formatters';
 import { PRESETS } from './presets';
@@ -40,28 +40,68 @@ export default function App() {
   const [benchLoading, setBenchLoading] = useState(false);
   const [benchError, setBenchError] = useState('');
 
+  const isMountedRef = useRef(true);
+  const healthSeqRef = useRef(0);
+  const healthAbortRef = useRef(null);
+  const optSeqRef = useRef(0);
+  const optAbortRef = useRef(null);
+  const benchSeqRef = useRef(0);
+  const benchAbortRef = useRef(null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      healthAbortRef.current?.abort();
+      optAbortRef.current?.abort();
+      benchAbortRef.current?.abort();
+    };
+  }, []);
+
   const checkHealth = () => {
+    healthAbortRef.current?.abort();
+    const controller = new AbortController();
+    healthAbortRef.current = controller;
+    const seq = ++healthSeqRef.current;
+
     setHealth((prev) => (prev.status === 'checking' ? prev : { status: 'checking' }));
-    return fetchHealth()
+    return fetchHealth({ signal: controller.signal })
       .then((data) => {
+        if (!isMountedRef.current || seq !== healthSeqRef.current) return;
         setHealth({ status: 'online', data });
       })
-      .catch(() => {
+      .catch((err) => {
+        if (err?.name === 'AbortError' || !isMountedRef.current || seq !== healthSeqRef.current) {
+          return;
+        }
         setHealth({ status: 'offline' });
       });
   };
 
   useEffect(() => {
     let active = true;
-    fetchHealth()
+    const controller = new AbortController();
+    const seq = ++healthSeqRef.current;
+
+    fetchHealth({ signal: controller.signal })
       .then((data) => {
-        if (active) setHealth({ status: 'online', data });
+        if (active && isMountedRef.current && seq === healthSeqRef.current) {
+          setHealth({ status: 'online', data });
+        }
       })
-      .catch(() => {
-        if (active) setHealth({ status: 'offline' });
+      .catch((err) => {
+        if (
+          err?.name !== 'AbortError' &&
+          active &&
+          isMountedRef.current &&
+          seq === healthSeqRef.current
+        ) {
+          setHealth({ status: 'offline' });
+        }
       });
     return () => {
       active = false;
+      controller.abort();
     };
   }, []);
 
@@ -76,14 +116,27 @@ export default function App() {
       defaultPreset.resources,
       defaultPreset.currentDeploymentCost
     );
-    if (!initial.ok) return;
+    if (!initial.ok) return undefined;
 
-    runOptimize(initial.budget, initial.resources, initial.currentDeploymentCost)
+    let active = true;
+    const controller = new AbortController();
+    optAbortRef.current = controller;
+    const seq = ++optSeqRef.current;
+
+    runOptimize(initial.budget, initial.resources, initial.currentDeploymentCost, {
+      signal: controller.signal,
+    })
       .then((data) => {
+        if (!active || !isMountedRef.current || seq !== optSeqRef.current) return;
         setOptResult(data);
         setLastOptimizedSignature(initialSig);
       })
       .catch(() => {});
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
   }, []);
 
   const handleOptimize = async () => {
@@ -104,32 +157,55 @@ export default function App() {
       return;
     }
 
+    optAbortRef.current?.abort();
+    const controller = new AbortController();
+    optAbortRef.current = controller;
+    const seq = ++optSeqRef.current;
+
     setOptLoading(true);
     try {
       const data = await runOptimize(
         validation.budget,
         validation.resources,
-        validation.currentDeploymentCost
+        validation.currentDeploymentCost,
+        { signal: controller.signal }
       );
+      if (!isMountedRef.current || seq !== optSeqRef.current) return;
       setOptResult(data);
       setLastOptimizedSignature(submittedSig);
     } catch (err) {
+      if (err?.name === 'AbortError' || !isMountedRef.current || seq !== optSeqRef.current) {
+        return;
+      }
       setOptError(err.message || 'Optimization failed.');
     } finally {
-      setOptLoading(false);
+      if (isMountedRef.current && seq === optSeqRef.current) {
+        setOptLoading(false);
+      }
     }
   };
 
   const handleRunBenchmark = async (config) => {
+    benchAbortRef.current?.abort();
+    const controller = new AbortController();
+    benchAbortRef.current = controller;
+    const seq = ++benchSeqRef.current;
+
     setBenchLoading(true);
     setBenchError('');
     try {
-      const data = await runBenchmark(config);
+      const data = await runBenchmark(config, { signal: controller.signal });
+      if (!isMountedRef.current || seq !== benchSeqRef.current) return;
       setBenchmarkData(data);
     } catch (err) {
+      if (err?.name === 'AbortError' || !isMountedRef.current || seq !== benchSeqRef.current) {
+        return;
+      }
       setBenchError(err.message || 'Benchmark failed.');
     } finally {
-      setBenchLoading(false);
+      if (isMountedRef.current && seq === benchSeqRef.current) {
+        setBenchLoading(false);
+      }
     }
   };
 

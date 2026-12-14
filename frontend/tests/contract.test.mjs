@@ -91,6 +91,13 @@ test('Frontend source removes stale AdPack campaign/revenue fields and keeps noV
   assert.equal(appSource.includes('skip-link'), true);
   assert.equal(appSource.includes('buildOptimizationSignature'), true);
   assert.equal(appSource.includes('lastOptimizedSignature'), true);
+  assert.equal(appSource.includes('optSeqRef'), true);
+  assert.equal(appSource.includes('optAbortRef'), true);
+  assert.equal(appSource.includes('isMountedRef'), true);
+  assert.equal(appSource.includes('controller.abort()'), true);
+  assert.equal(apiSource.includes('validateOptimizeResponse'), true);
+  assert.equal(apiSource.includes('validateBenchmarkResponse'), true);
+  assert.equal(apiSource.includes('TIMEOUT_ERROR'), true);
   assert.equal(appSource.includes('aria-label="Cloud Resource Optimizer"'), true);
   assert.equal(appSource.includes('aria-label="Benchmark & Scaling"'), true);
   assert.equal(appSource.includes('aria-label="Complexity & Trade-offs"'), true);

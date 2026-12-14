@@ -5,10 +5,18 @@
  * @returns {string}
  */
 export function formatCurrencyINR(value) {
-  if (value === null || value === undefined || Number.isNaN(Number(value))) {
+  if (
+    value === null ||
+    value === undefined ||
+    value === '' ||
+    typeof value === 'boolean'
+  ) {
     return 'N/A';
   }
   const num = Number(value);
+  if (!Number.isFinite(num)) {
+    return 'N/A';
+  }
   const absFormatted = Math.abs(num).toLocaleString('en-IN');
   return num < 0 ? `-₹${absFormatted}` : `₹${absFormatted}`;
 }
